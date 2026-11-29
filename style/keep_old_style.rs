@@ -189,7 +189,21 @@ pub(crate) fn keeps(old: &ComputedValues, inputs: &CascadeInputs, kept: Outcome)
         kept
     };
     count(outcome);
+    if outcome == Outcome::Kept {
+        KEPT.with(|n| n.set(n.get() + 1));
+    }
     outcome == kept
+}
+
+thread_local! {
+    static KEPT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// The elements on this thread that kept their old primary style since the
+/// last call, which starts the count again. A traversal runs on its
+/// caller's thread unless it is given a thread pool.
+pub fn take_kept() -> usize {
+    KEPT.with(|n| n.replace(0))
 }
 
 /// Notes in `data`, before `new` is stored, whether its primary style is a
