@@ -1179,6 +1179,12 @@ pub trait MatchMethods: TElement {
             levels_replaced, // VIPER-PATCH(animation-sample-replacements)
         );
 
+        // VIPER-PATCH(keep-equal-style): a new style with the old one's values
+        // gives way to the old `Arc`, before the damage is computed and before
+        // the children cascade, so that they inherit it.
+        #[cfg(feature = "servo")]
+        keep_equal_styles(&data.styles, &mut new_styles);
+
         // First of all, update the styles.
         let old_styles = data.set_styles(new_styles);
 
@@ -1391,3 +1397,37 @@ pub trait MatchMethods: TElement {
 }
 
 impl<E: TElement> MatchMethods for E {}
+
+/// VIPER-PATCH(keep-equal-style): puts back each old style, the primary one
+/// and each eager pseudo-element's, whose new style has the same values
+/// (`ComputedValues::same_values`). An incremental restyle that changes
+/// nothing then keeps the element's styles as they were: its damage is none
+/// at once, by pointer, and its children inherit the same `Arc`s, so their
+/// own comparisons take the pointer path too.
+#[cfg(feature = "servo")]
+fn keep_equal_styles(old: &ElementStyles, new: &mut ResolvedElementStyles) {
+    if let Some(old_primary) = old.primary.as_ref() {
+        keep_if_same_values(old_primary, &mut new.primary.style.0);
+    }
+    if old.pseudos.is_empty() || new.pseudos.is_empty() {
+        return;
+    }
+    for (index, old_pseudo) in old.pseudos.as_array().iter().enumerate() {
+        let pseudo = PseudoElement::from_eager_index(index);
+        let (Some(old_pseudo), Some(new_pseudo)) = (old_pseudo, new.pseudos.get(&pseudo)) else {
+            continue;
+        };
+        if !Arc::ptr_eq(old_pseudo, new_pseudo) && old_pseudo.same_values(new_pseudo) {
+            new.pseudos.set(&pseudo, old_pseudo.clone());
+        }
+    }
+}
+
+/// VIPER-PATCH(keep-equal-style): `new` becomes `old` when they hold the same
+/// values.
+#[cfg(feature = "servo")]
+fn keep_if_same_values(old: &Arc<ComputedValues>, new: &mut Arc<ComputedValues>) {
+    if !Arc::ptr_eq(old, new) && old.same_values(new) {
+        *new = old.clone();
+    }
+}

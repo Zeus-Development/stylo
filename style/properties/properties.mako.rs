@@ -1865,6 +1865,15 @@ impl ComputedValues {
 
 #[cfg(feature = "servo")]
 impl ComputedValues {
+    /// VIPER-PATCH(keep-equal-style): whether `other` is a style for the
+    /// same pseudo-element, or none, with the same values
+    /// (`ComputedValuesInner::same_values`); the destructuring names every
+    /// field, as there.
+    pub fn same_values(&self, other: &Self) -> bool {
+        let Self { inner, pseudo } = self;
+        *pseudo == other.pseudo && inner.same_values(&other.inner)
+    }
+
     /// Create a new refcounted `ComputedValues`
     pub fn new(
         pseudo: Option<&PseudoElement>,
@@ -2025,6 +2034,48 @@ impl ComputedValuesInner {
     /// Returns the visited style, if any.
     pub fn visited_style(&self) -> Option<&ComputedValues> {
         self.visited_style.as_deref()
+    }
+
+    /// VIPER-PATCH(keep-equal-style): whether `other` holds every value of
+    /// this style: the same rule node, then the flags, the writing mode, the
+    /// effective zoom, every style struct (by pointer or by value), the
+    /// custom properties, the `attr()` references and the visited style, by
+    /// the same rule. The destructuring names every field, so a field added
+    /// to this struct fails to build until it is compared here, and the
+    /// struct list is the template's own. `finish_restyle` keeps the old
+    /// style when the new one has the same values, so that an element whose
+    /// restyle changed nothing keeps its `Arc`, its children inherit that
+    /// `Arc`, and its damage is found at once.
+    pub fn same_values(&self, other: &Self) -> bool {
+        let Self {
+            % for style_struct in data.active_style_structs():
+            ${style_struct.ident},
+            % endfor
+            custom_properties,
+            attribute_references,
+            effective_zoom,
+            flags,
+            writing_mode,
+            rules,
+            visited_style,
+        } = self;
+        // The rule node first: an identity check, so that a style matched
+        // to other rules is refused before any value is compared.
+        *rules == other.rules
+            && *flags == other.flags
+            && *writing_mode == other.writing_mode
+            && *effective_zoom == other.effective_zoom
+        % for style_struct in data.active_style_structs():
+            && (Arc::ptr_eq(${style_struct.ident}, &other.${style_struct.ident})
+                || **${style_struct.ident} == *other.${style_struct.ident})
+        % endfor
+            && *custom_properties == other.custom_properties
+            && *attribute_references == other.attribute_references
+            && match (visited_style, &other.visited_style) {
+                (None, None) => true,
+                (Some(old), Some(new)) => Arc::ptr_eq(old, new) || old.same_values(new),
+                _ => false,
+            }
     }
 
     /// VIPER-PATCH(servo-reset-only-difference): whether `other` has this
