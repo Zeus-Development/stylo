@@ -59,6 +59,12 @@ pub struct StyleSystemOptions {
     /// The minimum number of elements that must be traversed to trigger a dump
     /// of style statistics.
     pub style_statistics_threshold: usize,
+    /// VIPER-PATCH(keep-old-style): whether a restyle may keep an element's
+    /// old styles without a cascade (`crate::keep_old_style`). Off by
+    /// default; the embedder turns it on for a traversal in which no
+    /// declaration block that a rule node reaches changed in place.
+    #[cfg(feature = "servo")]
+    pub keep_old_styles: bool,
 }
 
 #[cfg(feature = "gecko")]
@@ -105,6 +111,7 @@ impl Default for StyleSystemOptions {
                 .load(Ordering::Relaxed),
             dump_style_statistics: DEFAULT_DUMP_STYLE_STATISTICS.load(Ordering::Relaxed),
             style_statistics_threshold: DEFAULT_STATISTICS_THRESHOLD,
+            keep_old_styles: false, // VIPER-PATCH(keep-old-style)
         }
     }
 

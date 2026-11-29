@@ -1184,6 +1184,10 @@ pub trait MatchMethods: TElement {
         // the children cascade, so that they inherit it.
         #[cfg(feature = "servo")]
         keep_equal_styles(&data.styles, &mut new_styles);
+        // VIPER-PATCH(keep-old-style): whether the children inherit from a
+        // new primary `Arc` (`crate::keep_old_style`).
+        #[cfg(feature = "servo")]
+        crate::keep_old_style::note_primary(data, &new_styles);
 
         // First of all, update the styles.
         let old_styles = data.set_styles(new_styles);

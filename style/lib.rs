@@ -88,6 +88,9 @@ pub mod font_metrics;
 pub mod gecko_bindings;
 pub mod global_style_data;
 pub mod invalidation;
+// VIPER-PATCH(keep-old-style): an element's old styles kept without a cascade.
+#[cfg(feature = "servo")]
+pub mod keep_old_style;
 #[allow(missing_docs)] // TODO.
 pub mod logical_geometry;
 pub mod matching;

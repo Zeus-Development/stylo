@@ -371,6 +371,11 @@ pub fn recalc_style_at<E, D, F>(
 
     let mut child_restyle_hint = RestyleHint::empty();
 
+    // VIPER-PATCH(keep-old-style): every visit rewrites the bit;
+    // `finish_restyle` sets it again when it replaces the primary style.
+    #[cfg(feature = "servo")]
+    data.flags.remove(crate::data::ElementDataFlags::PRIMARY_REPLACED);
+
     // Compute style for this element if necessary.
     if let Some(restyle_kind) = restyle_kind {
         child_restyle_hint = compute_style(context, element, data, restyle_kind);
@@ -535,12 +540,22 @@ where
                     context.thread_local.statistics.elements_matched += 1;
                     // Perform the matching and cascading.
                     let new_styles = {
+                        // VIPER-PATCH(keep-old-style): the old styles, when
+                        // nothing but the matched rules can have changed.
+                        #[cfg(feature = "servo")]
+                        let old = crate::keep_old_style::OldStyles::to_keep(
+                            context.shared,
+                            element,
+                            data,
+                        );
                         let mut resolver = StyleResolverForElement::new(
                             element,
                             context,
                             RuleInclusion::All,
                             PseudoElementResolution::IfApplicable,
                         );
+                        #[cfg(feature = "servo")]
+                        resolver.keep_old_styles(old);
 
                         resolver.resolve_style_with_default_parents()
                     };

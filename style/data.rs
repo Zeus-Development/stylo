@@ -49,6 +49,13 @@ bitflags! {
         /// The former gives us stronger transitive guarantees that allows us to
         /// apply the style sharing cache to cousins.
         const PRIMARY_STYLE_REUSED_VIA_RULE_NODE = 1 << 2;
+
+        /// VIPER-PATCH(keep-old-style): whether the last traversal that
+        /// visited this element replaced its primary style `Arc` (or styled
+        /// it for the first time). Every visit rewrites it, so for a parent
+        /// it is this traversal's answer when its children are styled
+        /// (`crate::keep_old_style`; servo builds set it).
+        const PRIMARY_REPLACED = 1 << 3;
     }
 }
 
@@ -451,7 +458,8 @@ fn needs_to_match_self(hint: RestyleHint, style: &ComputedValues) -> bool {
         .intersects(ComputedValueFlags::DEPENDS_ON_CONTAINER_STYLE_QUERY)
 }
 
-fn needs_to_recascade_self(hint: RestyleHint, style: &ComputedValues) -> bool {
+// VIPER-PATCH(keep-old-style): crate-visible, for the keep gate.
+pub(crate) fn needs_to_recascade_self(hint: RestyleHint, style: &ComputedValues) -> bool {
     if hint.intersects(RestyleHint::RECASCADE_SELF) {
         return true;
     }

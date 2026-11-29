@@ -1,0 +1,375 @@
+/* This Source Code Form is subject to the terms of the Mozilla Public
+ * License, v. 2.0. If a copy of the MPL was not distributed with this
+ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
+
+//! VIPER-PATCH(keep-old-style): an element restyled with the same rule node,
+//! whose other cascade inputs cannot have changed, keeps its old style
+//! without a cascade.
+//!
+//! An incremental restyle keeps every stored style equal to what a cascade
+//! from the current inputs would give, except where an input changed since
+//! the last traversal; each such change either drops the styles or hints
+//! the elements it reaches. So a hinted element whose matching gives its old
+//! rule node again needs only proof that nothing else it read changed:
+//!
+//! - its parent and layout parent kept their primary `Arc` in this traversal
+//!   (`ElementDataFlags::PRIMARY_REPLACED`, which every visit rewrites and a
+//!   parent's visit precedes its children's);
+//! - its hint asks for no cascade without a rematch (a recascade-only bit,
+//!   or a rule replacement): such a hint means an input outside matching
+//!   changed, the root's font for `rem` included;
+//! - its old style read no input that no hint follows: font metrics,
+//!   container sizes, the tree-counting functions or `attr()`;
+//! - the same visited rules and matching flags, and no `@starting-style`;
+//! - the embedder's switch (`StyleSystemOptions::keep_old_styles`), off in
+//!   a traversal after a declaration block changed in place under a rule
+//!   node.
+//!
+//! An eager pseudo-element keeps its old style under the same rules once its
+//! element kept its primary style. Only the traversal's rematching restyle
+//! asks; every other style (`@starting-style`, after-change, position-try,
+//! lazy pseudo-elements, styles computed on demand) cascades.
+//!
+//! With the feature `keep-old-style-checked`, each kept style is cascaded
+//! anyway and compared ([`checked`]).
+
+use crate::computed_value_flags::ComputedValueFlags;
+use crate::context::{CascadeInputs, SharedStyleContext};
+use crate::data::{needs_to_recascade_self, EagerPseudoStyles, ElementData, ElementDataFlags};
+use crate::dom::TElement;
+use crate::matching::MatchMethods;
+use crate::properties::ComputedValues;
+use crate::selector_parser::PseudoElement;
+use crate::style_resolver::ResolvedElementStyles;
+use servo_arc::Arc;
+
+/// Why an element's old styles were kept or not ([`counts`]).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[repr(usize)]
+pub enum Outcome {
+    /// The primary style was kept.
+    Kept,
+    /// An eager pseudo-element style was kept.
+    KeptPseudo,
+    /// The embedder's switch was off.
+    Switch,
+    /// The hint asked for a cascade without a rematch, or a replacement.
+    Recascade,
+    /// The parent or the layout parent has a new primary style.
+    Parent,
+    /// Matching gave other rules (or other visited rules).
+    Rules,
+    /// Matching gave other cascade input flags.
+    MatchingFlags,
+    /// The old style read font metrics.
+    FontMetrics,
+    /// The old style read a container's size.
+    ContainerUnits,
+    /// The old style used a tree-counting function.
+    TreeCounting,
+    /// The old style read an attribute through `attr()`.
+    Attr,
+}
+
+impl Outcome {
+    /// Every outcome, in order.
+    pub const ALL: [Outcome; 11] = [
+        Outcome::Kept,
+        Outcome::KeptPseudo,
+        Outcome::Switch,
+        Outcome::Recascade,
+        Outcome::Parent,
+        Outcome::Rules,
+        Outcome::MatchingFlags,
+        Outcome::FontMetrics,
+        Outcome::ContainerUnits,
+        Outcome::TreeCounting,
+        Outcome::Attr,
+    ];
+}
+
+/// The old styles of an element that may keep them, given to its resolver.
+pub struct OldStyles {
+    pub(crate) primary: Arc<ComputedValues>,
+    pub(crate) pseudos: EagerPseudoStyles,
+}
+
+impl OldStyles {
+    /// The old styles of `element`, which the traversal restyles with
+    /// `data`, when its rematch alone may decide its styles: the switch on,
+    /// an old primary style, no recascade-only hint and no new parent style.
+    pub fn to_keep<E: TElement>(
+        shared: &SharedStyleContext,
+        element: E,
+        data: &ElementData,
+    ) -> Option<Self> {
+        let primary = data.styles.primary.as_ref()?;
+        if !shared.options.keep_old_styles {
+            return refuse(Outcome::Switch);
+        }
+        let hint = data.hint;
+        if hint.has_replacements() || needs_to_recascade_self(hint, primary) {
+            return refuse(Outcome::Recascade);
+        }
+        if parents_replaced(element) {
+            return refuse(Outcome::Parent);
+        }
+        Some(Self {
+            primary: primary.clone(),
+            pseudos: data.styles.pseudos.clone(),
+        })
+    }
+
+    /// The old style of the eager pseudo-element `pseudo`, when the element
+    /// kept its primary style (`primary`) and `old` may stay for `inputs`.
+    pub(crate) fn pseudo(
+        &self,
+        pseudo: &PseudoElement,
+        primary: &Arc<ComputedValues>,
+        inputs: &CascadeInputs,
+    ) -> Option<Arc<ComputedValues>> {
+        if !Arc::ptr_eq(primary, &self.primary) {
+            return None;
+        }
+        let old = self.pseudos.get(pseudo)?;
+        keeps(old, inputs, Outcome::KeptPseudo).then(|| old.clone())
+    }
+}
+
+/// Whether the parent or the layout parent that the cascade of `element`
+/// reads (`style_resolver::with_default_parent_styles`) replaced its primary
+/// style in this traversal, or has none.
+fn parents_replaced<E: TElement>(element: E) -> bool {
+    let Some(parent) = element.inheritance_parent() else {
+        return false;
+    };
+    let Some(data) = parent.borrow_data() else {
+        return true;
+    };
+    if replaced(&data) {
+        return true;
+    }
+    if !data.styles.primary().is_display_contents() {
+        return false;
+    }
+    let layout_parent = parent.layout_parent();
+    layout_parent.borrow_data().map_or(true, |data| replaced(&data))
+}
+
+fn replaced(data: &ElementData) -> bool {
+    !data.has_styles() || data.flags.contains(ElementDataFlags::PRIMARY_REPLACED)
+}
+
+/// Whether the old style `old` may stay for `inputs`, the new matching's,
+/// noting `kept` when it may.
+pub(crate) fn keeps(old: &ComputedValues, inputs: &CascadeInputs, kept: Outcome) -> bool {
+    let outcome = if old.rules.is_none()
+        || old.rules != inputs.rules
+        || old.visited_rules() != inputs.visited_rules.as_ref()
+        || !inputs.included_cascade_flags.is_empty()
+    {
+        Outcome::Rules
+    } else if old.flags.for_cascade_inputs() != inputs.flags.for_cascade_inputs() {
+        Outcome::MatchingFlags
+    } else if old.flags.intersects(
+        ComputedValueFlags::DEPENDS_ON_SELF_FONT_METRICS
+            | ComputedValueFlags::DEPENDS_ON_INHERITED_FONT_METRICS,
+    ) {
+        Outcome::FontMetrics
+    } else if old.flags.intersects(ComputedValueFlags::USES_CONTAINER_UNITS) {
+        Outcome::ContainerUnits
+    } else if old
+        .flags
+        .intersects(ComputedValueFlags::tree_counting_function_flags())
+    {
+        Outcome::TreeCounting
+    } else if old.attribute_references.is_some() {
+        Outcome::Attr
+    } else {
+        kept
+    };
+    count(outcome);
+    outcome == kept
+}
+
+/// Notes in `data`, before `new` is stored, whether its primary style is a
+/// new `Arc` (`ElementDataFlags::PRIMARY_REPLACED`).
+pub(crate) fn note_primary(data: &mut ElementData, new: &ResolvedElementStyles) {
+    let kept = data
+        .styles
+        .primary
+        .as_ref()
+        .is_some_and(|old| Arc::ptr_eq(old, &new.primary.style.0));
+    data.flags.set(ElementDataFlags::PRIMARY_REPLACED, !kept);
+}
+
+fn refuse<T>(outcome: Outcome) -> Option<T> {
+    count(outcome);
+    None
+}
+
+#[cfg(not(feature = "keep-old-style-checked"))]
+#[inline(always)]
+fn count(_: Outcome) {}
+
+#[cfg(feature = "keep-old-style-checked")]
+use checked::count;
+
+#[cfg(feature = "keep-old-style-checked")]
+pub use checked::{counts, mismatches, reset};
+
+/// The checked mode: each kept style is cascaded anyway and must have the
+/// cascade's values, and the parent it was last cascaded with must be the
+/// one the cascade reads, or one that its children need not follow (the
+/// same inherited values, `servo-reset-only-difference`). A mismatch panics,
+/// or with `STYLO_KEEP_OLD_STYLE_LOG` set is printed and counted.
+#[cfg(feature = "keep-old-style-checked")]
+pub mod checked {
+    use super::Outcome;
+    use crate::dom::TElement;
+    use crate::matching::MatchMethods;
+    use crate::properties::ComputedValues;
+    use rustc_hash::FxHashMap;
+    use servo_arc::Arc;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::Mutex;
+
+    static COUNTS: [AtomicU64; Outcome::ALL.len()] = [const { AtomicU64::new(0) }; 11];
+    static MISMATCHES: AtomicU64 = AtomicU64::new(0);
+    static PARENTS_SAME: AtomicU64 = AtomicU64::new(0);
+    static PARENTS_INHERIT_EQUAL: AtomicU64 = AtomicU64::new(0);
+    static UNRECORDED: AtomicU64 = AtomicU64::new(0);
+
+    /// A cascaded style with the parents it was cascaded with, held so that
+    /// no address is reused while the entry lives.
+    struct Entry {
+        style: Arc<ComputedValues>,
+        parents: Parents,
+    }
+
+    /// The parent and layout-parent styles of a cascade.
+    pub type Parents = (Option<Arc<ComputedValues>>, Option<Arc<ComputedValues>>);
+
+    static CASCADES: Mutex<Option<(FxHashMap<usize, Entry>, usize)>> = Mutex::new(None);
+
+    pub(crate) fn count(outcome: Outcome) {
+        COUNTS[outcome as usize].fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// Each outcome's count, the mismatches, then the kept styles whose
+    /// recorded parent was the same `Arc`, an inherit-equal one, or none.
+    pub fn counts() -> Vec<(String, u64)> {
+        let mut all: Vec<_> = Outcome::ALL
+            .iter()
+            .map(|o| (format!("{o:?}"), COUNTS[*o as usize].load(Ordering::Relaxed)))
+            .collect();
+        for (name, n) in [
+            ("Mismatches", &MISMATCHES),
+            ("ParentSame", &PARENTS_SAME),
+            ("ParentInheritEqual", &PARENTS_INHERIT_EQUAL),
+            ("Unrecorded", &UNRECORDED),
+        ] {
+            all.push((name.to_owned(), n.load(Ordering::Relaxed)));
+        }
+        all
+    }
+
+    /// The mismatches since the last [`reset`].
+    pub fn mismatches() -> u64 {
+        MISMATCHES.load(Ordering::Relaxed)
+    }
+
+    /// Sets every count to zero and forgets the recorded cascades.
+    pub fn reset() {
+        for c in COUNTS.iter().chain([&MISMATCHES, &PARENTS_SAME, &PARENTS_INHERIT_EQUAL, &UNRECORDED]) {
+            c.store(0, Ordering::Relaxed);
+        }
+        *CASCADES.lock().unwrap() = None;
+    }
+
+    /// The parent and layout parent `element`'s cascade reads, as
+    /// `style_resolver::with_default_parent_styles` finds them.
+    pub(crate) fn default_parents<E: TElement>(element: E) -> Parents {
+        let Some(parent) = element.inheritance_parent() else {
+            return (None, None);
+        };
+        let Some(data) = parent.borrow_data() else {
+            return (None, None);
+        };
+        let style = data.styles.primary().clone();
+        if !style.is_display_contents() {
+            return (Some(style.clone()), Some(style));
+        }
+        let layout = parent.layout_parent();
+        let layout = layout.borrow_data().map(|d| d.styles.primary().clone());
+        (Some(style), layout)
+    }
+
+    /// Records that `style` was cascaded with `parents`.
+    pub(crate) fn record(style: &Arc<ComputedValues>, parents: Parents) {
+        let mut cascades = CASCADES.lock().unwrap();
+        let (map, added) = cascades.get_or_insert_with(Default::default);
+        *added += 1;
+        if *added % 4096 == 0 {
+            map.retain(|_, entry| !entry.style.is_unique());
+        }
+        let key = address(style);
+        map.insert(
+            key,
+            Entry {
+                style: style.clone(),
+                parents,
+            },
+        );
+    }
+
+    /// Checks the kept style `old` against `cascaded`, the cascade's, with
+    /// the parents the cascade read.
+    pub(crate) fn check(old: &Arc<ComputedValues>, cascaded: &Arc<ComputedValues>, parents: &Parents) {
+        if !old.same_values(cascaded) {
+            mismatch(format!("kept style differs from the cascade: {old:?} vs {cascaded:?}"));
+            return;
+        }
+        let cascades = CASCADES.lock().unwrap();
+        let Some(entry) = cascades.as_ref().and_then(|(map, _)| map.get(&address(old))) else {
+            UNRECORDED.fetch_add(1, Ordering::Relaxed);
+            return;
+        };
+        let same = |a: &Option<Arc<ComputedValues>>, b: &Option<Arc<ComputedValues>>| match (a, b) {
+            (None, None) => true,
+            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+            _ => false,
+        };
+        let equal = |a: &Option<Arc<ComputedValues>>, b: &Option<Arc<ComputedValues>>| match (a, b) {
+            (Some(a), Some(b)) => {
+                a.inherits_equal(b)
+                    && a.custom_properties().inherited == b.custom_properties().inherited
+                    && a.clone_display() == b.clone_display()
+            },
+            _ => false,
+        };
+        if same(&entry.parents.0, &parents.0) && same(&entry.parents.1, &parents.1) {
+            PARENTS_SAME.fetch_add(1, Ordering::Relaxed);
+        } else if (same(&entry.parents.0, &parents.0) || equal(&entry.parents.0, &parents.0))
+            && (same(&entry.parents.1, &parents.1) || equal(&entry.parents.1, &parents.1))
+        {
+            PARENTS_INHERIT_EQUAL.fetch_add(1, Ordering::Relaxed);
+        } else {
+            drop(cascades);
+            mismatch(format!("kept style's parent is not the cascade's: {old:?}"));
+        }
+    }
+
+    fn address(style: &Arc<ComputedValues>) -> usize {
+        &**style as *const ComputedValues as usize
+    }
+
+    fn mismatch(message: String) {
+        MISMATCHES.fetch_add(1, Ordering::Relaxed);
+        if std::env::var_os("STYLO_KEEP_OLD_STYLE_LOG").is_some() {
+            eprintln!("keep-old-style mismatch: {message}");
+        } else {
+            panic!("keep-old-style mismatch: {message}");
+        }
+    }
+}

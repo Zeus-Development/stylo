@@ -43,6 +43,10 @@ where
     context: &'a mut StyleContext<'ctx, E>,
     rule_inclusion: RuleInclusion,
     pseudo_resolution: PseudoElementResolution,
+    /// VIPER-PATCH(keep-old-style): the element's old styles, when its
+    /// rematch alone may decide whether they stay.
+    #[cfg(feature = "servo")]
+    keep: Option<crate::keep_old_style::OldStyles>,
     _marker: ::std::marker::PhantomData<&'le E>,
 }
 
@@ -182,8 +186,82 @@ where
             context,
             rule_inclusion,
             pseudo_resolution,
+            #[cfg(feature = "servo")]
+            keep: None,
             _marker: ::std::marker::PhantomData,
         }
+    }
+
+    /// VIPER-PATCH(keep-old-style): gives the resolver the element's old
+    /// styles, which stay when the rematch gives their rules again
+    /// (`crate::keep_old_style`).
+    #[cfg(feature = "servo")]
+    pub fn keep_old_styles(&mut self, old: Option<crate::keep_old_style::OldStyles>) {
+        self.keep = old;
+    }
+
+    /// VIPER-PATCH(keep-old-style): the old primary style, when it stays for
+    /// `inputs`; with no old style kept, no pseudo-element's stays either.
+    #[cfg(feature = "servo")]
+    fn kept_primary(&mut self, inputs: &CascadeInputs) -> Option<Arc<ComputedValues>> {
+        use crate::keep_old_style::{keeps, Outcome};
+        let old = self.keep.as_ref()?.primary.clone();
+        if !keeps(&old, inputs, Outcome::Kept) {
+            self.keep = None;
+            return None;
+        }
+        #[cfg(feature = "keep-old-style-checked")]
+        {
+            use crate::keep_old_style::checked;
+            let parents = checked::default_parents(self.element);
+            let cascaded = self.cascade_style_and_visited(
+                inputs.clone(),
+                parents.0.as_deref(),
+                parents.1.as_deref(),
+                None,
+            );
+            checked::check(&old, &cascaded.0, &parents);
+        }
+        Some(old)
+    }
+
+    /// VIPER-PATCH(keep-old-style): the old style of `pseudo`, when the
+    /// element kept its primary style and the pseudo-element's stays for
+    /// `inputs`.
+    #[cfg(feature = "servo")]
+    fn kept_pseudo(
+        &mut self,
+        pseudo: &PseudoElement,
+        primary: &Arc<ComputedValues>,
+        inputs: &CascadeInputs,
+        layout_parent_style: Option<&ComputedValues>,
+    ) -> Option<Arc<ComputedValues>> {
+        let old = self.keep.as_ref()?.pseudo(pseudo, primary, inputs)?;
+        #[cfg(feature = "keep-old-style-checked")]
+        {
+            let cascaded = self.cascade_style_and_visited(
+                inputs.clone(),
+                Some(primary),
+                layout_parent_style,
+                Some(pseudo),
+            );
+            crate::keep_old_style::checked::check(&old, &cascaded.0, &(Some(primary.clone()), None));
+        }
+        #[cfg(not(feature = "keep-old-style-checked"))]
+        let _ = layout_parent_style;
+        Some(old)
+    }
+
+    /// VIPER-PATCH(keep-old-style): records, in the checked mode, the
+    /// parents `style` was cascaded with.
+    #[cfg(feature = "keep-old-style-checked")]
+    fn record_cascade(&self, style: &Arc<ComputedValues>, pseudo_parent: Option<&Arc<ComputedValues>>) {
+        use crate::keep_old_style::checked;
+        let parents = match pseudo_parent {
+            Some(primary) => (Some(primary.clone()), None),
+            None => checked::default_parents(self.element),
+        };
+        checked::record(style, parents);
     }
 
     /// Resolve just the style of a given element.
@@ -254,6 +332,15 @@ where
         parent_style: Option<&ComputedValues>,
         layout_parent_style: Option<&ComputedValues>,
     ) -> PrimaryStyle {
+        // VIPER-PATCH(keep-old-style): the element's own old style first.
+        #[cfg(feature = "servo")]
+        if let Some(old) = self.kept_primary(&inputs) {
+            return PrimaryStyle {
+                style: ResolvedStyle(old),
+                reused_via_rule_node: false,
+            };
+        }
+
         // Before doing the cascade, check the sharing cache and see if we can
         // reuse the style via rule node identity.
         let may_reuse = self.element.matches_user_and_content_rules()
@@ -278,13 +365,16 @@ where
 
         // No style to reuse. Cascade the style, starting with visited style
         // if necessary.
+        let style = self.cascade_style_and_visited(
+            inputs,
+            parent_style,
+            layout_parent_style,
+            /* pseudo = */ None,
+        );
+        #[cfg(feature = "keep-old-style-checked")]
+        self.record_cascade(&style.0, None); // VIPER-PATCH(keep-old-style)
         PrimaryStyle {
-            style: self.cascade_style_and_visited(
-                inputs,
-                parent_style,
-                layout_parent_style,
-                /* pseudo = */ None,
-            ),
+            style,
             reused_via_rule_node: false,
         }
     }
@@ -436,6 +526,9 @@ where
                             layout_parent_style_for_pseudo,
                             Some(&pseudo),
                         );
+                        // VIPER-PATCH(keep-old-style)
+                        #[cfg(feature = "keep-old-style-checked")]
+                        self.record_cascade(&style.0, Some(&primary_style.style.0));
 
                         if !matches!(self.pseudo_resolution, PseudoElementResolution::Force)
                             && eager_pseudo_is_definitely_not_generated(&pseudo, &style.0)
@@ -484,17 +577,31 @@ where
                 });
         }
 
-        Some(self.cascade_style_and_visited(
-            CascadeInputs {
-                rules: Some(rule_node),
-                visited_rules,
-                flags,
-                included_cascade_flags: RuleCascadeFlags::empty(),
-            },
+        let inputs = CascadeInputs {
+            rules: Some(rule_node),
+            visited_rules,
+            flags,
+            included_cascade_flags: RuleCascadeFlags::empty(),
+        };
+        // VIPER-PATCH(keep-old-style): the old pseudo-element style first.
+        #[cfg(feature = "servo")]
+        if let Some(old) = self.kept_pseudo(
+            pseudo,
+            &originating_element_style.style.0,
+            &inputs,
+            layout_parent_style,
+        ) {
+            return Some(ResolvedStyle(old));
+        }
+        let style = self.cascade_style_and_visited(
+            inputs,
             Some(originating_element_style.style()),
             layout_parent_style,
             Some(pseudo),
-        ))
+        );
+        #[cfg(feature = "keep-old-style-checked")]
+        self.record_cascade(&style.0, Some(&originating_element_style.style.0));
+        Some(style)
     }
 
     fn match_primary(&mut self, visited_handling: VisitedHandlingMode) -> MatchingResults {
