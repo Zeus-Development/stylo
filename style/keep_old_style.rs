@@ -245,6 +245,8 @@ pub mod checked {
     use crate::dom::TElement;
     use crate::matching::MatchMethods;
     use crate::properties::ComputedValues;
+    use crate::selector_parser::PseudoElement;
+    use crate::style_resolver::ResolvedElementStyles;
     use rustc_hash::FxHashMap;
     use servo_arc::Arc;
     use std::sync::atomic::{AtomicU64, Ordering};
@@ -324,6 +326,48 @@ pub mod checked {
         (Some(style), layout)
     }
 
+    /// The styles a restyle cascaded, before `keep-equal-style` puts back
+    /// the old ones its values equal.
+    pub(crate) struct Cascaded(Vec<Arc<ComputedValues>>);
+
+    impl Cascaded {
+        pub(crate) fn of(styles: &ResolvedElementStyles) -> Self {
+            Self(all(styles))
+        }
+
+        /// An old style kept in place of a cascaded one was just shown to
+        /// hold for the parents that one was cascaded with: they become its
+        /// record.
+        pub(crate) fn taken_over_by(self, styles: &ResolvedElementStyles) {
+            for (cascaded, kept) in self.0.iter().zip(all(styles)) {
+                if !Arc::ptr_eq(cascaded, &kept) {
+                    take_over(cascaded, &kept);
+                }
+            }
+        }
+    }
+
+    /// The primary style, then each eager pseudo-element's, by index.
+    fn all(styles: &ResolvedElementStyles) -> Vec<Arc<ComputedValues>> {
+        let mut all = vec![styles.primary.style.0.clone()];
+        all.extend(
+            (0..crate::selector_parser::EAGER_PSEUDO_COUNT)
+                .filter_map(|i| styles.pseudos.get(&PseudoElement::from_eager_index(i)).cloned()),
+        );
+        all
+    }
+
+    fn take_over(cascaded: &Arc<ComputedValues>, kept: &Arc<ComputedValues>) {
+        let parents = CASCADES
+            .lock()
+            .unwrap()
+            .as_ref()
+            .and_then(|(map, _)| map.get(&address(cascaded)).map(|e| e.parents.clone()));
+        if let Some(parents) = parents {
+            record(kept, parents);
+        }
+    }
+
     /// Records that `style` was cascaded with `parents`.
     pub(crate) fn record(style: &Arc<ComputedValues>, parents: Parents) {
         let mut cascades = CASCADES.lock().unwrap();
@@ -373,6 +417,7 @@ pub mod checked {
         };
         if same(&entry.parents.0, &parents.0) && same(&entry.parents.1, &parents.1) {
             PARENTS_SAME.fetch_add(1, Ordering::Relaxed);
+            return;
         } else if (same(&entry.parents.0, &parents.0) || equal(&entry.parents.0, &parents.0))
             && (same(&entry.parents.1, &parents.1) || equal(&entry.parents.1, &parents.1))
         {
@@ -380,7 +425,11 @@ pub mod checked {
         } else {
             drop(cascades);
             mismatch(format!("kept style's parent is not the cascade's: {old:?}"));
+            return;
         }
+        // Kept for the cascade's parents, which become its record.
+        drop(cascades);
+        record(old, parents.clone());
     }
 
     /// Whether `old` and `new` differ only in flags that a rule cache hit

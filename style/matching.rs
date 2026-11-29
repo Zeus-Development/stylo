@@ -1182,8 +1182,14 @@ pub trait MatchMethods: TElement {
         // VIPER-PATCH(keep-equal-style): a new style with the old one's values
         // gives way to the old `Arc`, before the damage is computed and before
         // the children cascade, so that they inherit it.
+        // VIPER-PATCH(keep-old-style): the checked mode's record of the
+        // cascaded styles, which an equal old style takes over.
+        #[cfg(all(feature = "servo", any(debug_assertions, feature = "keep-old-style-checked")))]
+        let cascaded = crate::keep_old_style::checked::Cascaded::of(&new_styles);
         #[cfg(feature = "servo")]
         keep_equal_styles(&data.styles, &mut new_styles);
+        #[cfg(all(feature = "servo", any(debug_assertions, feature = "keep-old-style-checked")))]
+        cascaded.taken_over_by(&new_styles); // VIPER-PATCH(keep-old-style)
         // VIPER-PATCH(keep-old-style): whether the children inherit from a
         // new primary `Arc` (`crate::keep_old_style`).
         #[cfg(feature = "servo")]
