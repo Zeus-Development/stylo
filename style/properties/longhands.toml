@@ -2898,7 +2898,13 @@ type = "TextDecorationInset"
 initial = "computed::text::TextDecorationInset::get_initial_value()"
 struct = "text"
 gecko_pref = "layout.css.text-decoration-inset.enabled"
-servo_pref = "layout.unimplemented"
+# VIPER-PATCH(text-decoration-inset-longhand): parsed and computed in servo
+# builds, a standard longhand (CSS Text Decoration 4 section 2.6) that
+# upstream keeps behind `layout.unimplemented`, which servo builds never set,
+# so an author's inset was dropped and no embedder could shorten a
+# decoration line by it. Its percentages parse too (the preference
+# `layout.css.text-decoration-inset-percentage.enabled`), and its `auto`
+# animates from the decoration's thickness (computed/text.rs).
 spec = "https://drafts.csswg.org/css-text-decor-4/#text-decoration-inset-property"
 boxed = true
 servo_restyle_damage = "rebuild_stacking_context"

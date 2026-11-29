@@ -65,7 +65,10 @@
 "layout.css.stylo-work-unit-size" = 16
 "layout.css.supports.at-rule.enabled" = true
 "layout.css.system-ui.enabled" = true
-"layout.css.text-decoration-inset-percentage.enabled" = false
+# VIPER-PATCH(text-decoration-inset-longhand): `text-decoration-inset`'s
+# grammar takes `<length-percentage>` (CSS Text Decoration 4 section 2.6);
+# upstream's servo default leaves percentages out.
+"layout.css.text-decoration-inset-percentage.enabled" = true
 "layout.css.tree-counting-functions.enabled" = false
 "layout.css.webkit-fill-available.all-size-properties.enabled" = true
 "layout.css.webkit-fill-available.enabled" = true

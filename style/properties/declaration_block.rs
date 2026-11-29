@@ -2632,3 +2632,58 @@ mod background_clip_text_border_area_tests {
         }
     }
 }
+
+// VIPER-PATCH(text-decoration-inset-longhand): the patch's fork tests.
+#[cfg(test)]
+mod text_decoration_inset_tests {
+    use super::servo_scrollbars_margin_trim_tests::declared;
+    use crate::properties::longhands::text_decoration_inset;
+    use style_traits::ToCss;
+
+    #[test]
+    fn text_decoration_inset_parses_its_grammar() {
+        for (css, serialized) in [
+            ("0", "0px"),
+            ("0 0", "0px"),
+            ("1px", "1px"),
+            ("1px 2px", "1px 2px"),
+            ("2px 2px", "2px"),
+            ("-3px", "-3px"),
+            ("-1px 4px", "-1px 4px"),
+            ("10%", "10%"),
+            ("10% 5px", "10% 5px"),
+            ("5px 10%", "5px 10%"),
+            ("auto", "auto"),
+            ("AUTO", "auto"),
+            ("0.5em 2em", "0.5em 2em"),
+            ("1.25px 2.75px", "1.25px 2.75px"),
+            ("calc(10% + 1px)", "calc(10% + 1px)"),
+            ("calc(1px + 1em)", "calc(1em + 1px)"),
+        ] {
+            let found = declared("text-decoration-inset", css);
+            assert_eq!(found.as_deref(), Some(serialized), "{css}");
+        }
+        for css in [
+            "1px 2px 3px",
+            "auto auto",
+            "auto 1px",
+            "1px auto",
+            "none",
+            "normal",
+            "1",
+            "from-font",
+            "1px, 2px",
+            "1px/2px",
+        ] {
+            assert_eq!(declared("text-decoration-inset", css), None, "{css}");
+        }
+        let initial = text_decoration_inset::get_initial_value();
+        assert_eq!(initial.to_css_string(), "0px");
+    }
+
+    #[test]
+    fn text_decoration_inset_stays_out_of_the_shorthand() {
+        assert_eq!(declared("text-decoration", "underline 1px").as_deref(), Some("underline 1px"));
+        assert_eq!(declared("text-decoration", "underline 1px 2px"), None);
+    }
+}
