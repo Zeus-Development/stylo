@@ -48,7 +48,8 @@ servo = [
     "to_shmem/servo",
 ]
 gecko_debug = []
-# VIPER-PATCH(keep-old-style): cascade each kept style anyway and compare.
+# VIPER-PATCH(keep-old-style): cascade each kept style anyway and compare,
+# also in a release build (builds with debug assertions always do).
 keep-old-style-checked = ["servo"]
 gecko_refcount_logging = []
 nsstring = []

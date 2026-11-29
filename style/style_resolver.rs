@@ -210,7 +210,7 @@ where
             self.keep = None;
             return None;
         }
-        #[cfg(feature = "keep-old-style-checked")]
+        #[cfg(any(debug_assertions, feature = "keep-old-style-checked"))]
         {
             use crate::keep_old_style::checked;
             let parents = checked::default_parents(self.element);
@@ -237,7 +237,7 @@ where
         layout_parent_style: Option<&ComputedValues>,
     ) -> Option<Arc<ComputedValues>> {
         let old = self.keep.as_ref()?.pseudo(pseudo, primary, inputs)?;
-        #[cfg(feature = "keep-old-style-checked")]
+        #[cfg(any(debug_assertions, feature = "keep-old-style-checked"))]
         {
             let cascaded = self.cascade_style_and_visited(
                 inputs.clone(),
@@ -247,14 +247,14 @@ where
             );
             crate::keep_old_style::checked::check(&old, &cascaded.0, &(Some(primary.clone()), None));
         }
-        #[cfg(not(feature = "keep-old-style-checked"))]
+        #[cfg(not(any(debug_assertions, feature = "keep-old-style-checked")))]
         let _ = layout_parent_style;
         Some(old)
     }
 
     /// VIPER-PATCH(keep-old-style): records, in the checked mode, the
     /// parents `style` was cascaded with.
-    #[cfg(feature = "keep-old-style-checked")]
+    #[cfg(any(debug_assertions, feature = "keep-old-style-checked"))]
     fn record_cascade(&self, style: &Arc<ComputedValues>, pseudo_parent: Option<&Arc<ComputedValues>>) {
         use crate::keep_old_style::checked;
         let parents = match pseudo_parent {
@@ -371,7 +371,7 @@ where
             layout_parent_style,
             /* pseudo = */ None,
         );
-        #[cfg(feature = "keep-old-style-checked")]
+        #[cfg(any(debug_assertions, feature = "keep-old-style-checked"))]
         self.record_cascade(&style.0, None); // VIPER-PATCH(keep-old-style)
         PrimaryStyle {
             style,
@@ -527,7 +527,7 @@ where
                             Some(&pseudo),
                         );
                         // VIPER-PATCH(keep-old-style)
-                        #[cfg(feature = "keep-old-style-checked")]
+                        #[cfg(any(debug_assertions, feature = "keep-old-style-checked"))]
                         self.record_cascade(&style.0, Some(&primary_style.style.0));
 
                         if !matches!(self.pseudo_resolution, PseudoElementResolution::Force)
@@ -599,7 +599,7 @@ where
             layout_parent_style,
             Some(pseudo),
         );
-        #[cfg(feature = "keep-old-style-checked")]
+        #[cfg(any(debug_assertions, feature = "keep-old-style-checked"))]
         self.record_cascade(&style.0, Some(&originating_element_style.style.0));
         Some(style)
     }

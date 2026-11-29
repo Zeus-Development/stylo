@@ -30,8 +30,9 @@
 //! asks; every other style (`@starting-style`, after-change, position-try,
 //! lazy pseudo-elements, styles computed on demand) cascades.
 //!
-//! With the feature `keep-old-style-checked`, each kept style is cascaded
-//! anyway and compared ([`checked`]).
+//! In every build with debug assertions, and with the feature
+//! `keep-old-style-checked` in any build, each kept style is cascaded
+//! anyway and compared ([`checked`]): release builds never compile it.
 
 use crate::computed_value_flags::ComputedValueFlags;
 use crate::context::{CascadeInputs, SharedStyleContext};
@@ -222,14 +223,14 @@ fn refuse<T>(outcome: Outcome) -> Option<T> {
     None
 }
 
-#[cfg(not(feature = "keep-old-style-checked"))]
+#[cfg(not(any(debug_assertions, feature = "keep-old-style-checked")))]
 #[inline(always)]
 fn count(_: Outcome) {}
 
-#[cfg(feature = "keep-old-style-checked")]
+#[cfg(any(debug_assertions, feature = "keep-old-style-checked"))]
 use checked::count;
 
-#[cfg(feature = "keep-old-style-checked")]
+#[cfg(any(debug_assertions, feature = "keep-old-style-checked"))]
 pub use checked::{counts, mismatches, reset};
 
 /// The checked mode: each kept style is cascaded anyway and must have the
@@ -237,7 +238,7 @@ pub use checked::{counts, mismatches, reset};
 /// one the cascade reads, or one that its children need not follow (the
 /// same inherited values, `servo-reset-only-difference`). A mismatch panics,
 /// or with `STYLO_KEEP_OLD_STYLE_LOG` set is printed and counted.
-#[cfg(feature = "keep-old-style-checked")]
+#[cfg(any(debug_assertions, feature = "keep-old-style-checked"))]
 pub mod checked {
     use super::Outcome;
     use crate::dom::TElement;
