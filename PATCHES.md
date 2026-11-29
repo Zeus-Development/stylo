@@ -195,6 +195,7 @@ apart from the packaging files.
 | `animation-sample-replacements` | `stylo`: `matching.rs`, `data.rs`, `traversal.rs`, `invalidation/element/restyle_hints.rs` | Performance: a servo build samples animations in a normal traversal, with no animation-only traversal before it, and upstream asserted that no animation replacement hint reaches one; an embedder that only moved the timeline could restyle an animated element only by matching it or by cascading it from its last rules, after which `process_animations` cascaded its underlying style and, as every set is marked changed, the whole style again: three cascades for one new set of values. In a normal traversal the animation replacement hints now replace the element's transitions and animations levels with the set's values at the context's time before its one cascade, the servo `process_animations` learns whether that replacement was the restyle's only change (`levels_replaced`), and then cascades no underlying style (no other rule and no parent's style changed, so the recorded underlying values hold) and clears the set's changed mark, so that only a change of the set made in that step (a transition started or cancelled) cascades the style again; a pseudo-element's levels are replaced as before | `viper-style cascade::document::sample_tests::each_sampled_case_computes_what_a_restyle_from_scratch_does_without_matching` | Candidate; draft to the owner first | Viper STYLO-ANIMATION-CASCADE-COST-1 | 79 / 0 |
 | `background-clip-text-border-area` | `stylo`: `values/specified/background.rs`, `properties/shorthands.rs`, `properties/declaration_block.rs` (its tests); `stylo_static_prefs`: `preferences.toml` | Standard: CSS Backgrounds 4 section 2.8 gives `background-clip` the grammar `<visual-box> | [ border-area || text ]`; upstream parsed `text` in its other build only and `border-area` behind a preference that is off, and had no value for the two together, so servo builds dropped the declaration. Both keywords parse in every build, together as one value in either order serialized `border-area text`, any other combination refused, and the `background` shorthand sets `background-origin` to `border-box` for a value valid only in `background-clip` when no box is given (section 2.12) | `viper-style::cascade background_clip::background_clip_text_and_border_area_compute` | Candidate; draft to the owner first | Viper STYLE-BACKGROUND-CLIP-TEXT-1 | 54 / 121 |
 | `keep-equal-style` | `stylo`: `matching.rs`, `properties/properties.mako.rs` | Performance: an incremental restyle whose new style has the old one's values (the same rule node, then every style struct, the custom properties, the flags, the writing mode, the effective zoom, the `attr()` references and the visited style, compared field by field in a destructuring that names every field and over the template's own struct list) keeps the old `Arc`, the primary style's and each eager pseudo-element's, before the damage is computed and before the children cascade. Upstream stored a new, equal `Arc` each time, so each child's style difference compared the parent's whole custom-property map by value, and identity never held across a restyle that changed nothing | `viper-style::cascade equal_styles::a_restyle_that_changes_nothing_keeps_every_style` | Candidate; draft to the owner first | Viper STYLE-INCREMENTAL-PASS-COST-3 | 86 / 0 |
+| `keep-old-style` | `stylo`: `keep_old_style.rs` (new), `style_resolver.rs`, `traversal.rs`, `matching.rs`, `data.rs`, `context.rs`, `lib.rs`, `Cargo.toml` | Performance: an element that the traversal matches again to its old rule node, whose other cascade inputs cannot have changed, keeps its old style without a cascade, and each eager pseudo-element under the same rule once its element kept its style. The other inputs: the parent and layout parent kept their primary `Arc` in this traversal (a new `ElementDataFlags` bit, rewritten on every visit); no recascade-only hint or rule replacement; the old style read no font metrics, container size, tree-counting function or `attr()`; the same visited rules and matching flags; no `@starting-style`; and the embedder's switch on (`StyleSystemOptions::keep_old_styles`, off by default). Builds with debug assertions, or the feature `keep-old-style-checked`, cascade each kept style anyway and require the same values. Upstream cascaded every restyled element, and its rule cache refuses styles that substitute `var()` in a reset property | `viper-style::cascade keep_old_style::a_rematch_to_the_same_rules_keeps_the_style` | Candidate; draft to the owner first | Viper STYLE-INCREMENTAL-PASS-COST-5 | 552 / 0 |
 "Lines" counts added lines in the patched file, comments included, above
 and inside the test module. The `miri` proof is Viper's gate step `miri`, which runs
 `viper-style`'s API tests (selectors over Viper's DOM, through these thin
@@ -3027,6 +3028,65 @@ Problem, change, every spot, the Miri commands and the before/after results:
   `Arc` for an inherited struct, a reset struct, an inherited and a
   registered non-inherited custom property, a change through the parent
   alone and a flag-only change.
+- **Commands.** `cargo test -p stylo --features servo --lib`.
+- **Upstream.** Generic, so a candidate; a draft goes to the Viper owner
+  first.
+
+## Patch `keep-old-style`
+
+- **Problem.** Every restyle of an element cascaded it again, also when
+  matching gave its old rule node and nothing else it read had changed: a
+  sheet change or a mutation hints many elements whose rules and values stay
+  as they were, and Stylo's rule cache refuses the styles that substitute
+  `var()` in a reset property, which on pages styled through custom
+  properties is most of them. The new style then had the old one's values
+  (`keep-equal-style` put the old `Arc` back), but only after a whole
+  cascade.
+- **Change.** `keep_old_style::OldStyles::to_keep`, asked by the
+  traversal's rematching restyle (`compute_style`'s `MatchAndCascade`),
+  gives the resolver the element's old styles when the embedder's switch
+  is on, the element has an old primary style, its hint asks for no
+  cascade without a rematch (`needs_to_recascade_self`, which covers the
+  root's font for `rem` and the parent's inherit-reset change) and no rule
+  replacement, and neither the parent nor the layout parent that
+  `with_default_parent_styles` reads replaced its primary style in this
+  traversal (`ElementDataFlags::PRIMARY_REPLACED`: `recalc_style_at`
+  clears it on every visit, `finish_restyle` sets it after
+  `keep-equal-style` when the stored primary `Arc` is new, and a parent's
+  visit precedes its children's in the sequential traversal). The resolver
+  then keeps the old primary style instead of cascading when
+  `keep_old_style::keeps` holds: the same rule node and visited rules, no
+  included cascade flags (`@starting-style`), the same matching flags, and
+  an old style that read no font metrics, container size, tree-counting
+  function or `attr()`. An eager pseudo-element keeps its old style under
+  the same conditions once the primary style was kept. Other style kinds
+  never ask: after-change and `@starting-style` cascades, position-try
+  fallbacks, lazy pseudo-elements and styles computed on demand. A
+  thread-local count (`take_kept`) gives the embedder the number kept. The
+  checked mode (every build with debug assertions, and the feature
+  `keep-old-style-checked`) cascades each kept style anyway, requires
+  `same_values`, and requires that the parents it was last cascaded with be
+  the cascade's own or inherit-equal ones (a reset-only parent change does
+  not recascade the children); it counts each outcome (`counts`), and with
+  `STYLO_KEEP_OLD_STYLE_LOG` set prints a mismatch instead of panicking.
+- **Spots.** `style/keep_old_style.rs` (new), `style/style_resolver.rs`
+  (`keep_old_styles`, `kept_primary`, `kept_pseudo`, `record_cascade` and
+  their calls in `cascade_primary_style`, `resolve_pseudo_style` and
+  `cascade_styles_with_default_parents`), `style/traversal.rs`
+  (`recalc_style_at`, `compute_style`), `style/matching.rs`
+  (`finish_restyle`), `style/data.rs` (`PRIMARY_REPLACED`,
+  `needs_to_recascade_self` crate-visible), `style/context.rs`
+  (`StyleSystemOptions::keep_old_styles`), `style/lib.rs`,
+  `style/Cargo.toml` (the feature).
+- **Fork tests.** None: a kept style needs a restyle over a DOM, which the
+  Viper proofs give; every Viper test runs in the checked mode.
+- **Viper proof.** `keep_old_style::a_rematch_to_the_same_rules_keeps_the_style`
+  and the tests beside it, one per input: a CSSOM write to a rule's
+  declarations (the switch), `::before`, the root's font size under `rem`,
+  new font metrics under `ex`, a resized container under `cqw`, a new
+  layout parent, an inherited value of the parent, a property
+  registration, a transition sample, `dir` and `lang`, a `style` attribute
+  and a presentational hint, a new viewport under `vw`, and `attr()`.
 - **Commands.** `cargo test -p stylo --features servo --lib`.
 - **Upstream.** Generic, so a candidate; a draft goes to the Viper owner
   first.
