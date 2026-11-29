@@ -242,6 +242,7 @@ pub use checked::{counts, mismatches, reset};
 #[cfg(any(debug_assertions, feature = "keep-old-style-checked"))]
 pub mod checked {
     use super::Outcome;
+    use crate::computed_value_flags::ComputedValueFlags;
     use crate::dom::TElement;
     use crate::matching::MatchMethods;
     use crate::properties::ComputedValues;
@@ -407,12 +408,9 @@ pub mod checked {
             (Some(a), Some(b)) => Arc::ptr_eq(a, b),
             _ => false,
         };
+        let inherits_reset = old.flags.contains(ComputedValueFlags::INHERITS_RESET_STYLE);
         let equal = |a: &Option<Arc<ComputedValues>>, b: &Option<Arc<ComputedValues>>| match (a, b) {
-            (Some(a), Some(b)) => {
-                a.inherits_equal(b)
-                    && a.custom_properties().inherited == b.custom_properties().inherited
-                    && a.clone_display() == b.clone_display()
-            },
+            (Some(a), Some(b)) => !inherits_reset && children_follow_without_recascade(a, b),
             _ => false,
         };
         if same(&entry.parents.0, &parents.0) && same(&entry.parents.1, &parents.1) {
@@ -430,6 +428,21 @@ pub mod checked {
         // Kept for the cascade's parents, which become its record.
         drop(cascades);
         record(old, parents.clone());
+    }
+
+    /// Whether a parent's style going from `old` to `new` sends its
+    /// children no recascade (`accumulate_damage_for`): the same flags a
+    /// child may inherit and the same zoom, and a reset-only change
+    /// (`servo-reset-only-difference`'s `inherits_equal`, with the same
+    /// inherited custom properties) that needs no unconditional recascade.
+    /// A child that inherits a reset property explicitly is recascaded even
+    /// then, so its parent must be the same `Arc` (the caller's check).
+    fn children_follow_without_recascade(old: &ComputedValues, new: &ComputedValues) -> bool {
+        old.flags.maybe_inherited() == new.flags.maybe_inherited()
+            && old.effective_zoom == new.effective_zoom
+            && old.inherits_equal(new)
+            && old.custom_properties().inherited == new.custom_properties().inherited
+            && !crate::matching::need_to_unconditionally_recascade_for_reset_change(old, new)
     }
 
     /// Whether `old` and `new` differ only in flags that a rule cache hit

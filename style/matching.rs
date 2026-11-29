@@ -1029,7 +1029,8 @@ trait PrivateMatchMethods: TElement {
 }
 
 /// Whether we need to recascade children for a change in non-inherited properties.
-fn need_to_unconditionally_recascade_for_reset_change(
+// VIPER-PATCH(keep-old-style): crate-visible, for the checked mode.
+pub(crate) fn need_to_unconditionally_recascade_for_reset_change(
     old_values: &ComputedValues,
     new_values: &ComputedValues,
 ) -> bool {
