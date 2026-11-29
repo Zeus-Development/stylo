@@ -342,7 +342,7 @@ pub mod checked {
     /// the parents the cascade read.
     pub(crate) fn check(old: &Arc<ComputedValues>, cascaded: &Arc<ComputedValues>, parents: &Parents) {
         if !old.same_values(cascaded) {
-            mismatch(format!("kept style differs from the cascade: {old:?} vs {cascaded:?}"));
+            mismatch(format!("kept style differs from the cascade: {}", first_difference(old, cascaded)));
             return;
         }
         let cascades = CASCADES.lock().unwrap();
@@ -373,6 +373,22 @@ pub mod checked {
             drop(cascades);
             mismatch(format!("kept style's parent is not the cascade's: {old:?}"));
         }
+    }
+
+    /// The two styles' `Debug` forms around their first difference.
+    fn first_difference(old: &ComputedValues, new: &ComputedValues) -> String {
+        let (old, new) = (format!("{old:?}"), format!("{new:?}"));
+        let at = old
+            .bytes()
+            .zip(new.bytes())
+            .position(|(a, b)| a != b)
+            .unwrap_or(old.len().min(new.len()));
+        let around = |s: &str| {
+            let start = s.floor_char_boundary(at.saturating_sub(160));
+            let end = s.ceil_char_boundary((at + 160).min(s.len()));
+            s[start..end].to_owned()
+        };
+        format!("kept …{}… cascaded …{}…", around(&old), around(&new))
     }
 
     fn address(style: &Arc<ComputedValues>) -> usize {
