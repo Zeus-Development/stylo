@@ -54,16 +54,16 @@ impl ToAnimatedValue for TextDecorationInset {
                     .px();
                 #[cfg(feature = "gecko")]
                 let auto_length = unsafe { bindings::Gecko_CalcAutoDecorationInset(font_size_px) };
-                // VIPER-PATCH(text-decoration-inset-longhand): `auto` is
-                // half the decoration's thickness, at least 1px and at most
-                // 2px, as a painter draws it beside an identical decoration
-                // (two lines a thin gap apart, never far for thick lines);
-                // upstream's servo value grew with the font size alone. The
-                // thickness: `auto` a tenth of the font size, a length or
-                // percentage of it rounded, and `from-font` a tenth of the
-                // font size too, the font's own thickness unknown here.
                 #[cfg(feature = "servo")]
                 let auto_length = {
+                    // VIPER-PATCH(text-decoration-inset-longhand): `auto` is
+                    // half the decoration's thickness, at least 1px and at most
+                    // 2px, as a painter draws it beside an identical decoration
+                    // (two lines a thin gap apart, never far for thick lines);
+                    // upstream's servo value grew with the font size alone. The
+                    // thickness: `auto` a tenth of the font size, a length or
+                    // percentage of it rounded, and `from-font` a tenth of the
+                    // font size too, the font's own thickness unknown here.
                     let font_size = CSSPixelLength::new(font_size_px);
                     let thickness = match context.style.get_text().text_decoration_thickness {
                         GenericTextDecorationLength::LengthPercentage(ref length) => {
