@@ -476,6 +476,25 @@ where
     context.builder.build()
 }
 
+/// The flags a style that reuses another's reset structs from the rule cache
+/// copies from it (`try_to_use_cached_reset_properties`). VIPER-PATCH
+/// (keep-old-style): a function, which the checked mode of
+/// `crate::keep_old_style` reads too, as these bits depend on which element
+/// filled the cache.
+pub(crate) fn rule_cache_copied_flags() -> ComputedValueFlags {
+    ComputedValueFlags::HAS_AUTHOR_SPECIFIED_BORDER_BACKGROUND
+        | ComputedValueFlags::HAS_AUTHOR_SPECIFIED_GRID_AUTO_FLOW
+        | ComputedValueFlags::DEPENDS_ON_SELF_FONT_METRICS
+        | ComputedValueFlags::DEPENDS_ON_INHERITED_FONT_METRICS
+        | ComputedValueFlags::IS_IN_APPEARANCE_BASE_SUBTREE
+        | ComputedValueFlags::USES_CONTAINER_UNITS
+        | ComputedValueFlags::USES_VIEWPORT_UNITS
+        | ComputedValueFlags::USES_FONT_OR_WM_RELATIVE_UNITS
+        | ComputedValueFlags::DEPENDS_ON_CONTAINER_STYLE_QUERY
+        | ComputedValueFlags::USES_SIBLING_COUNT
+        | ComputedValueFlags::USES_SIBLING_INDEX
+}
+
 /// For ignored colors mode, we sometimes want to do something equivalent to
 /// "revert-or-initial", where we `revert` for a given origin, but then apply a
 /// given initial value if nothing in other origins did override it.
@@ -1335,18 +1354,9 @@ impl<'a> Cascade<'a> {
         // style specified viewport units / used font-relative lengths, this one
         // would as well.  It matches the same rules, so it is the right thing
         // to do anyways, even if it's only used on inherited properties.
-        let bits_to_copy = ComputedValueFlags::HAS_AUTHOR_SPECIFIED_BORDER_BACKGROUND
-            | ComputedValueFlags::HAS_AUTHOR_SPECIFIED_GRID_AUTO_FLOW
-            | ComputedValueFlags::DEPENDS_ON_SELF_FONT_METRICS
-            | ComputedValueFlags::DEPENDS_ON_INHERITED_FONT_METRICS
-            | ComputedValueFlags::IS_IN_APPEARANCE_BASE_SUBTREE
-            | ComputedValueFlags::USES_CONTAINER_UNITS
-            | ComputedValueFlags::USES_VIEWPORT_UNITS
-            | ComputedValueFlags::USES_FONT_OR_WM_RELATIVE_UNITS
-            | ComputedValueFlags::DEPENDS_ON_CONTAINER_STYLE_QUERY
-            | ComputedValueFlags::USES_SIBLING_COUNT
-            | ComputedValueFlags::USES_SIBLING_INDEX;
-        context.builder.add_flags(style.flags & bits_to_copy);
+        context
+            .builder
+            .add_flags(style.flags & rule_cache_copied_flags()); // VIPER-PATCH(keep-old-style)
 
         true
     }

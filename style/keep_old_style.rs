@@ -234,7 +234,8 @@ use checked::count;
 pub use checked::{counts, mismatches, reset};
 
 /// The checked mode: each kept style is cascaded anyway and must have the
-/// cascade's values, and the parent it was last cascaded with must be the
+/// cascade's values (but for the flags a rule cache hit copies, which the
+/// traversal's order decides), and the parent it was last cascaded with must be the
 /// one the cascade reads, or one that its children need not follow (the
 /// same inherited values, `servo-reset-only-difference`). A mismatch panics,
 /// or with `STYLO_KEEP_OLD_STYLE_LOG` set is printed and counted.
@@ -254,6 +255,7 @@ pub mod checked {
     static PARENTS_SAME: AtomicU64 = AtomicU64::new(0);
     static PARENTS_INHERIT_EQUAL: AtomicU64 = AtomicU64::new(0);
     static UNRECORDED: AtomicU64 = AtomicU64::new(0);
+    static FLAGS_ONLY: AtomicU64 = AtomicU64::new(0);
 
     /// A cascaded style with the parents it was cascaded with, held so that
     /// no address is reused while the entry lives.
@@ -283,6 +285,7 @@ pub mod checked {
             ("ParentSame", &PARENTS_SAME),
             ("ParentInheritEqual", &PARENTS_INHERIT_EQUAL),
             ("Unrecorded", &UNRECORDED),
+            ("CopiedFlagsOnly", &FLAGS_ONLY),
         ] {
             all.push((name.to_owned(), n.load(Ordering::Relaxed)));
         }
@@ -296,7 +299,8 @@ pub mod checked {
 
     /// Sets every count to zero and forgets the recorded cascades.
     pub fn reset() {
-        for c in COUNTS.iter().chain([&MISMATCHES, &PARENTS_SAME, &PARENTS_INHERIT_EQUAL, &UNRECORDED]) {
+        let others = [&MISMATCHES, &PARENTS_SAME, &PARENTS_INHERIT_EQUAL, &UNRECORDED, &FLAGS_ONLY];
+        for c in COUNTS.iter().chain(others) {
             c.store(0, Ordering::Relaxed);
         }
         *CASCADES.lock().unwrap() = None;
@@ -342,8 +346,12 @@ pub mod checked {
     /// the parents the cascade read.
     pub(crate) fn check(old: &Arc<ComputedValues>, cascaded: &Arc<ComputedValues>, parents: &Parents) {
         if !old.same_values(cascaded) {
-            mismatch(format!("kept style differs from the cascade: {}", first_difference(old, cascaded)));
-            return;
+            if !same_but_copied_flags(old, cascaded) {
+                let difference = first_difference(old, cascaded);
+                mismatch(format!("kept style differs from the cascade: {difference}"));
+                return;
+            }
+            FLAGS_ONLY.fetch_add(1, Ordering::Relaxed);
         }
         let cascades = CASCADES.lock().unwrap();
         let Some(entry) = cascades.as_ref().and_then(|(map, _)| map.get(&address(old))) else {
@@ -373,6 +381,18 @@ pub mod checked {
             drop(cascades);
             mismatch(format!("kept style's parent is not the cascade's: {old:?}"));
         }
+    }
+
+    /// Whether `old` and `new` differ only in flags that a rule cache hit
+    /// copies from the style that filled the cache entry
+    /// (`rule_cache_copied_flags`): bits a style may hold or not, as the
+    /// elements that cascaded before it in its traversal decide, each only
+    /// an over-approximation that makes a later invalidation restyle more.
+    fn same_but_copied_flags(old: &ComputedValues, new: &ComputedValues) -> bool {
+        let copied = crate::properties::cascade::rule_cache_copied_flags();
+        let mut aligned = new.clone();
+        aligned.flags = (new.flags & !copied) | (old.flags & copied);
+        old.same_values(&aligned)
     }
 
     /// The two styles' `Debug` forms around their first difference.
