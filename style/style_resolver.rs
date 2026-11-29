@@ -187,7 +187,7 @@ where
             rule_inclusion,
             pseudo_resolution,
             #[cfg(feature = "servo")]
-            keep: None,
+            keep: None, // VIPER-PATCH(keep-old-style)
             _marker: ::std::marker::PhantomData,
         }
     }
@@ -374,7 +374,7 @@ where
         #[cfg(any(debug_assertions, feature = "keep-old-style-checked"))]
         self.record_cascade(&style.0, None); // VIPER-PATCH(keep-old-style)
         PrimaryStyle {
-            style,
+            style, // VIPER-PATCH(keep-old-style)
             reused_via_rule_node: false,
         }
     }
@@ -601,7 +601,7 @@ where
         );
         #[cfg(any(debug_assertions, feature = "keep-old-style-checked"))]
         self.record_cascade(&style.0, Some(&originating_element_style.style.0));
-        Some(style)
+        Some(style) // VIPER-PATCH(keep-old-style)
     }
 
     fn match_primary(&mut self, visited_handling: VisitedHandlingMode) -> MatchingResults {

@@ -555,7 +555,7 @@ where
                             PseudoElementResolution::IfApplicable,
                         );
                         #[cfg(feature = "servo")]
-                        resolver.keep_old_styles(old);
+                        resolver.keep_old_styles(old); // VIPER-PATCH(keep-old-style)
 
                         resolver.resolve_style_with_default_parents()
                     };

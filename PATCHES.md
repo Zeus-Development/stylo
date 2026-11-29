@@ -3060,7 +3060,10 @@ Problem, change, every spot, the Miri commands and the before/after results:
   traversal (`ElementDataFlags::PRIMARY_REPLACED`: `recalc_style_at`
   clears it on every visit, `finish_restyle` sets it after
   `keep-equal-style` when the stored primary `Arc` is new, and a parent's
-  visit precedes its children's in the sequential traversal). The resolver
+  visit precedes its children's: in the sequential traversal by its order,
+  and in the parallel one because a child is queued only by its parent's
+  `note_children`, after the parent's `finish_restyle`, the spawn ordering
+  that write before the child's read). The resolver
   then keeps the old primary style instead of cascading when
   `keep_old_style::keeps` holds: the same rule node and visited rules, no
   included cascade flags (`@starting-style`), the same matching flags, and
@@ -3080,6 +3083,10 @@ Problem, change, every spot, the Miri commands and the before/after results:
   the cascade's own or inherit-equal ones (a reset-only parent change does
   not recascade the children); it counts each outcome (`counts`), and with
   `STYLO_KEEP_OLD_STYLE_LOG` set prints a mismatch instead of panicking.
+  Every build with debug assertions runs it, so every debug consumer does
+  (an embedder's debug tests, its other crates' and its fuzz targets,
+  which build with debug assertions by default): each cascade then takes a
+  process-wide lock to record its parents, and a mismatch panics.
 - **Spots.** `style/keep_old_style.rs` (new), `style/style_resolver.rs`
   (`keep_old_styles`, `kept_primary`, `kept_pseudo`, `record_cascade` and
   their calls in `cascade_primary_style`, `resolve_pseudo_style` and
