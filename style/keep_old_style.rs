@@ -249,6 +249,7 @@ pub mod checked {
     use crate::matching::MatchMethods;
     use crate::properties::ComputedValues;
     use crate::data::ElementStyles;
+    use crate::dom::TNode;
     use crate::selector_parser::PseudoElement;
     use rustc_hash::FxHashMap;
     use servo_arc::Arc;
