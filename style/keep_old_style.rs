@@ -235,10 +235,12 @@ pub use checked::{counts, mismatches, reset};
 
 /// The checked mode: each kept style is cascaded anyway and must have the
 /// cascade's values (but for the flags a rule cache hit copies, which the
-/// traversal's order decides), and the parent it was last cascaded with must be the
-/// one the cascade reads, or one that its children need not follow (the
-/// same inherited values, `servo-reset-only-difference`). A mismatch panics,
-/// or with `STYLO_KEEP_OLD_STYLE_LOG` set is printed and counted.
+/// traversal's order decides). The parents its element's last restyle
+/// stored it with (`record_element`) must be the ones the cascade reads, or
+/// ones whose change sends no child a recascade
+/// (`children_follow_without_recascade`), and the same ones for a style
+/// that inherits a reset property. A mismatch panics, or with
+/// `STYLO_KEEP_OLD_STYLE_LOG` set is printed and counted.
 #[cfg(any(debug_assertions, feature = "keep-old-style-checked"))]
 pub mod checked {
     use super::Outcome;
@@ -246,8 +248,8 @@ pub mod checked {
     use crate::dom::TElement;
     use crate::matching::MatchMethods;
     use crate::properties::ComputedValues;
+    use crate::data::ElementStyles;
     use crate::selector_parser::PseudoElement;
-    use crate::style_resolver::ResolvedElementStyles;
     use rustc_hash::FxHashMap;
     use servo_arc::Arc;
     use std::sync::atomic::{AtomicU64, Ordering};
@@ -260,17 +262,27 @@ pub mod checked {
     static UNRECORDED: AtomicU64 = AtomicU64::new(0);
     static FLAGS_ONLY: AtomicU64 = AtomicU64::new(0);
 
-    /// A cascaded style with the parents it was cascaded with, held so that
-    /// no address is reused while the entry lives.
+    /// An element's stored style with the parents it holds for, the style
+    /// held so that its address can't be reused while the entry lives.
     struct Entry {
         style: Arc<ComputedValues>,
         parents: Parents,
     }
 
+    /// The key of an element's style: its node and the style's slot (0 for
+    /// the primary style, 1 + the eager index for a pseudo-element's). Per
+    /// element, not per style: elements share a style `Arc` through the
+    /// sharing cache, each with its own parents.
+    type Key = (usize, usize);
+
+    fn key<E: TElement>(element: E, pseudo: Option<&PseudoElement>) -> Key {
+        (element.as_node().opaque().id(), pseudo.map_or(0, |p| 1 + p.eager_index()))
+    }
+
     /// The parent and layout-parent styles of a cascade.
     pub type Parents = (Option<Arc<ComputedValues>>, Option<Arc<ComputedValues>>);
 
-    static CASCADES: Mutex<Option<(FxHashMap<usize, Entry>, usize)>> = Mutex::new(None);
+    static RECORDS: Mutex<Option<(FxHashMap<Key, Entry>, usize)>> = Mutex::new(None);
 
     pub(crate) fn count(outcome: Outcome) {
         COUNTS[outcome as usize].fetch_add(1, Ordering::Relaxed);
@@ -306,7 +318,7 @@ pub mod checked {
         for c in COUNTS.iter().chain(others) {
             c.store(0, Ordering::Relaxed);
         }
-        *CASCADES.lock().unwrap() = None;
+        *RECORDS.lock().unwrap() = None;
     }
 
     /// The parent and layout parent `element`'s cascade reads, as
@@ -327,69 +339,43 @@ pub mod checked {
         (Some(style), layout)
     }
 
-    /// The styles a restyle cascaded, before `keep-equal-style` puts back
-    /// the old ones its values equal.
-    pub(crate) struct Cascaded(Vec<Arc<ComputedValues>>);
-
-    impl Cascaded {
-        pub(crate) fn of(styles: &ResolvedElementStyles) -> Self {
-            Self(all(styles))
-        }
-
-        /// An old style kept in place of a cascaded one was just shown to
-        /// hold for the parents that one was cascaded with: they become its
-        /// record.
-        pub(crate) fn taken_over_by(self, styles: &ResolvedElementStyles) {
-            for (cascaded, kept) in self.0.iter().zip(all(styles)) {
-                if !Arc::ptr_eq(cascaded, &kept) {
-                    take_over(cascaded, &kept);
-                }
+    /// Records the styles `restyle` stored for `element` (`finish_restyle`,
+    /// after `keep-equal-style`), with the parents they now hold for: each
+    /// was cascaded against them, shown equal to such a cascade, kept by a
+    /// passing check, or shared from an element of the same parent style.
+    pub(crate) fn record_element<E: TElement>(element: E, styles: &ElementStyles) {
+        let Some(primary) = styles.primary.as_ref() else {
+            return;
+        };
+        insert(key(element, None), primary, default_parents(element));
+        for i in 0..crate::selector_parser::EAGER_PSEUDO_COUNT {
+            let pseudo = PseudoElement::from_eager_index(i);
+            if let Some(style) = styles.pseudos.get(&pseudo) {
+                insert(key(element, Some(&pseudo)), style, (Some(primary.clone()), None));
             }
         }
     }
 
-    /// The primary style, then each eager pseudo-element's, by index.
-    fn all(styles: &ResolvedElementStyles) -> Vec<Arc<ComputedValues>> {
-        let mut all = vec![styles.primary.style.0.clone()];
-        all.extend(
-            (0..crate::selector_parser::EAGER_PSEUDO_COUNT)
-                .filter_map(|i| styles.pseudos.get(&PseudoElement::from_eager_index(i)).cloned()),
-        );
-        all
-    }
-
-    fn take_over(cascaded: &Arc<ComputedValues>, kept: &Arc<ComputedValues>) {
-        let parents = CASCADES
-            .lock()
-            .unwrap()
-            .as_ref()
-            .and_then(|(map, _)| map.get(&address(cascaded)).map(|e| e.parents.clone()));
-        if let Some(parents) = parents {
-            record(kept, parents);
-        }
-    }
-
-    /// Records that `style` was cascaded with `parents`.
-    pub(crate) fn record(style: &Arc<ComputedValues>, parents: Parents) {
-        let mut cascades = CASCADES.lock().unwrap();
-        let (map, added) = cascades.get_or_insert_with(Default::default);
+    fn insert(key: Key, style: &Arc<ComputedValues>, parents: Parents) {
+        let mut records = RECORDS.lock().unwrap();
+        let (map, added) = records.get_or_insert_with(Default::default);
         *added += 1;
         if *added % 4096 == 0 {
             map.retain(|_, entry| !entry.style.is_unique());
         }
-        let key = address(style);
-        map.insert(
-            key,
-            Entry {
-                style: style.clone(),
-                parents,
-            },
-        );
+        let style = style.clone();
+        map.insert(key, Entry { style, parents });
     }
 
-    /// Checks the kept style `old` against `cascaded`, the cascade's, with
-    /// the parents the cascade read.
-    pub(crate) fn check(old: &Arc<ComputedValues>, cascaded: &Arc<ComputedValues>, parents: &Parents) {
+    /// Checks `element`'s kept style `old` (its `pseudo`'s, if any) against
+    /// `cascaded`, the cascade's, with the parents the cascade read.
+    pub(crate) fn check<E: TElement>(
+        element: E,
+        pseudo: Option<&PseudoElement>,
+        old: &Arc<ComputedValues>,
+        cascaded: &Arc<ComputedValues>,
+        parents: &Parents,
+    ) {
         if !old.same_values(cascaded) {
             if !same_but_copied_flags(old, cascaded) {
                 let difference = first_difference(old, cascaded);
@@ -398,8 +384,9 @@ pub mod checked {
             }
             FLAGS_ONLY.fetch_add(1, Ordering::Relaxed);
         }
-        let cascades = CASCADES.lock().unwrap();
-        let Some(entry) = cascades.as_ref().and_then(|(map, _)| map.get(&address(old))) else {
+        let records = RECORDS.lock().unwrap();
+        let entry = records.as_ref().and_then(|(map, _)| map.get(&key(element, pseudo)));
+        let Some(entry) = entry.filter(|entry| Arc::ptr_eq(&entry.style, old)) else {
             UNRECORDED.fetch_add(1, Ordering::Relaxed);
             return;
         };
@@ -421,13 +408,9 @@ pub mod checked {
         {
             PARENTS_INHERIT_EQUAL.fetch_add(1, Ordering::Relaxed);
         } else {
-            drop(cascades);
+            drop(records);
             mismatch(format!("kept style's parent is not the cascade's: {old:?}"));
-            return;
         }
-        // Kept for the cascade's parents, which become its record.
-        drop(cascades);
-        record(old, parents.clone());
     }
 
     /// Whether a parent's style going from `old` to `new` sends its
@@ -471,10 +454,6 @@ pub mod checked {
             s[start..end].to_owned()
         };
         format!("kept …{}… cascaded …{}…", around(&old), around(&new))
-    }
-
-    fn address(style: &Arc<ComputedValues>) -> usize {
-        &**style as *const ComputedValues as usize
     }
 
     fn mismatch(message: String) {

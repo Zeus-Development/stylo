@@ -220,7 +220,7 @@ where
                 parents.1.as_deref(),
                 None,
             );
-            checked::check(&old, &cascaded.0, &parents);
+            checked::check(self.element, None, &old, &cascaded.0, &parents);
         }
         Some(old)
     }
@@ -245,23 +245,12 @@ where
                 layout_parent_style,
                 Some(pseudo),
             );
-            crate::keep_old_style::checked::check(&old, &cascaded.0, &(Some(primary.clone()), None));
+            let parents = (Some(primary.clone()), None);
+            crate::keep_old_style::checked::check(self.element, Some(pseudo), &old, &cascaded.0, &parents);
         }
         #[cfg(all(feature = "servo", not(any(debug_assertions, feature = "keep-old-style-checked"))))]
         let _ = layout_parent_style;
         Some(old)
-    }
-
-    /// VIPER-PATCH(keep-old-style): records, in the checked mode, the
-    /// parents `style` was cascaded with.
-    #[cfg(all(feature = "servo", any(debug_assertions, feature = "keep-old-style-checked")))]
-    fn record_cascade(&self, style: &Arc<ComputedValues>, pseudo_parent: Option<&Arc<ComputedValues>>) {
-        use crate::keep_old_style::checked;
-        let parents = match pseudo_parent {
-            Some(primary) => (Some(primary.clone()), None),
-            None => checked::default_parents(self.element),
-        };
-        checked::record(style, parents);
     }
 
     /// Resolve just the style of a given element.
@@ -365,16 +354,13 @@ where
 
         // No style to reuse. Cascade the style, starting with visited style
         // if necessary.
-        let style = self.cascade_style_and_visited(
-            inputs,
-            parent_style,
-            layout_parent_style,
-            /* pseudo = */ None,
-        );
-        #[cfg(all(feature = "servo", any(debug_assertions, feature = "keep-old-style-checked")))]
-        self.record_cascade(&style.0, None); // VIPER-PATCH(keep-old-style)
         PrimaryStyle {
-            style, // VIPER-PATCH(keep-old-style)
+            style: self.cascade_style_and_visited(
+                inputs,
+                parent_style,
+                layout_parent_style,
+                /* pseudo = */ None,
+            ),
             reused_via_rule_node: false,
         }
     }
@@ -526,9 +512,6 @@ where
                             layout_parent_style_for_pseudo,
                             Some(&pseudo),
                         );
-                        // VIPER-PATCH(keep-old-style)
-                        #[cfg(all(feature = "servo", any(debug_assertions, feature = "keep-old-style-checked")))]
-                        self.record_cascade(&style.0, Some(&primary_style.style.0));
 
                         if !matches!(self.pseudo_resolution, PseudoElementResolution::Force)
                             && eager_pseudo_is_definitely_not_generated(&pseudo, &style.0)
@@ -593,15 +576,12 @@ where
         ) {
             return Some(ResolvedStyle(old));
         }
-        let style = self.cascade_style_and_visited(
-            inputs,
+        Some(self.cascade_style_and_visited(
+            inputs, // VIPER-PATCH(keep-old-style)
             Some(originating_element_style.style()),
             layout_parent_style,
             Some(pseudo),
-        );
-        #[cfg(all(feature = "servo", any(debug_assertions, feature = "keep-old-style-checked")))]
-        self.record_cascade(&style.0, Some(&originating_element_style.style.0));
-        Some(style) // VIPER-PATCH(keep-old-style)
+        ))
     }
 
     fn match_primary(&mut self, visited_handling: VisitedHandlingMode) -> MatchingResults {
