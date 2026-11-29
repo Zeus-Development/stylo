@@ -196,6 +196,7 @@ apart from the packaging files.
 | `background-clip-text-border-area` | `stylo`: `values/specified/background.rs`, `properties/shorthands.rs`, `properties/declaration_block.rs` (its tests); `stylo_static_prefs`: `preferences.toml` | Standard: CSS Backgrounds 4 section 2.8 gives `background-clip` the grammar `<visual-box> | [ border-area || text ]`; upstream parsed `text` in its other build only and `border-area` behind a preference that is off, and had no value for the two together, so servo builds dropped the declaration. Both keywords parse in every build, together as one value in either order serialized `border-area text`, any other combination refused, and the `background` shorthand sets `background-origin` to `border-box` for a value valid only in `background-clip` when no box is given (section 2.12) | `viper-style::cascade background_clip::background_clip_text_and_border_area_compute` | Candidate; draft to the owner first | Viper STYLE-BACKGROUND-CLIP-TEXT-1 | 54 / 121 |
 | `keep-equal-style` | `stylo`: `matching.rs`, `properties/properties.mako.rs` | Performance: an incremental restyle whose new style has the old one's values (the same rule node, then every style struct, the custom properties, the flags, the writing mode, the effective zoom, the `attr()` references and the visited style, compared field by field in a destructuring that names every field and over the template's own struct list) keeps the old `Arc`, the primary style's and each eager pseudo-element's, before the damage is computed and before the children cascade. Upstream stored a new, equal `Arc` each time, so each child's style difference compared the parent's whole custom-property map by value, and identity never held across a restyle that changed nothing | `viper-style::cascade equal_styles::a_restyle_that_changes_nothing_keeps_every_style` | Candidate; draft to the owner first | Viper STYLE-INCREMENTAL-PASS-COST-3 | 97 / 0 |
 | `keep-old-style` | `stylo`: `keep_old_style.rs` (new), `style_resolver.rs`, `traversal.rs`, `matching.rs`, `data.rs`, `context.rs`, `properties/cascade.rs`, `lib.rs`, `Cargo.toml` | Performance: an element that the traversal matches again to its old rule node, whose other cascade inputs cannot have changed, keeps its old style without a cascade, and each eager pseudo-element under the same rule once its element kept its style. The other inputs: the parent and layout parent kept their primary `Arc` in this traversal (a new `ElementDataFlags` bit, rewritten on every visit); no recascade-only hint or rule replacement; the old style read no font metrics, container size, tree-counting function or `attr()`; the same visited rules and matching flags; no `@starting-style`; and the embedder's switch on (`StyleSystemOptions::keep_old_styles`, off by default). Builds with debug assertions, or the feature `keep-old-style-checked`, cascade each kept style anyway and require the same values, but for the flags a rule cache hit copies from the style that filled its entry. Upstream cascaded every restyled element, and its rule cache refuses styles that substitute `var()` in a reset property | `viper-style::cascade keep_old_style::a_rematch_to_the_same_rules_keeps_the_style` | Candidate; draft to the owner first | Viper STYLE-INCREMENTAL-PASS-COST-5 | 633 / 0 |
+| `text-decoration-inset-longhand` | `stylo`: `properties/longhands.toml`, `values/computed/text.rs`, `properties/declaration_block.rs` (its tests); `stylo_static_prefs`: `preferences.toml` | Standard: CSS Text Decoration 4's `text-decoration-inset` (section 2.6) sat behind upstream's `layout.unimplemented` preference, which servo builds never set, so an author's inset was dropped and no embedder could shorten a decoration line by it; the gate goes and its percentages parse, so its grammar is the specification's `<length-percentage>{1,2} | auto`, and its `auto` animates as half the decoration's thickness, at least 1px and at most 2px, where upstream's servo value grew with the font size alone | `viper-style::cascade text_decoration_inset::text_decoration_inset_computes_and_animates` | Candidate; draft to the owner first | Viper STYLE-TEXT-DECORATION-INSET-1 | 27 / 55 |
 "Lines" counts added lines in the patched file, comments included, above
 and inside the test module. The `miri` proof is Viper's gate step `miri`, which runs
 `viper-style`'s API tests (selectors over Viper's DOM, through these thin
@@ -3118,6 +3119,43 @@ Problem, change, every spot, the Miri commands and the before/after results:
   and a presentational hint, a new viewport under `vw`, and `attr()`.
 - **Commands.** `cargo test -p stylo --features servo --lib`.
 - **Upstream.** Generic, so a candidate; a draft goes to the Viper owner
+  first.
+
+## Patch `text-decoration-inset-longhand`
+
+- **Problem.** CSS Text Decoration 4 section 2.6 defines
+  `text-decoration-inset`, `<length-percentage>{1,2} | auto` (initial `0`,
+  not inherited), which moves the start and end of the decoration lines
+  an element draws. Upstream builds the longhand in servo builds but
+  behind its `layout.unimplemented` preference, which servo builds never
+  set, so a servo build's parser dropped every declaration of it and every
+  element computed `0px`; percentages sat behind a second preference, off
+  in servo builds. Its `auto`, which a painter resolves to keep two
+  identical decorations side by side apart, animated in servo builds as
+  the font size over 12.5 (at least 1px).
+- **Change.** The `servo_pref` line of `text-decoration-inset` goes, and
+  `layout.css.text-decoration-inset-percentage.enabled` is on, so the
+  property parses, computes and serializes as upstream's code does in its
+  other build (two equal values serialize as one, `0 0` as `0px`). An
+  `auto` that animates against a length or percentage resolves to half
+  the decoration's thickness, clamped to 1px to 2px: `auto` thickness a
+  tenth of the font size, a length or percentage of it rounded, and
+  `from-font` a tenth of the font size too (the font's own underline
+  thickness is not known to the style system).
+- **Spots.** `style/properties/longhands.toml` (the entry, with the reason
+  in full), `stylo_static_prefs/preferences.toml` (the percentage
+  preference), `style/values/computed/text.rs` (the animated `auto`) and
+  `style/properties/declaration_block.rs` (the test module).
+- **Fork tests.** `text_decoration_inset_parses_its_grammar` (the values it
+  parses, case-insensitively, refuses and serializes, and its initial
+  value) and `text_decoration_inset_stays_out_of_the_shorthand`
+  (`text-decoration` takes no inset).
+- **Viper proof.** `text_decoration_inset::text_decoration_inset_computes_and_animates`:
+  the computed values in a document (font-relative lengths made absolute,
+  percentages kept, not inherited), and a transition from `auto` to a
+  length sampled halfway.
+- **Commands.** `cargo test -p stylo --features servo --lib`.
+- **Upstream.** Standard, so a candidate; a draft goes to the Viper owner
   first.
 
 ## Retired patches
