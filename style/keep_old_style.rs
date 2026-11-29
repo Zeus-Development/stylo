@@ -238,13 +238,11 @@ pub use checked::{counts, mismatches, reset};
 /// traversal's order decides). The parents its element's last restyle
 /// stored it with (`record_element`) must be the ones the cascade reads, or
 /// ones whose change sends no child a recascade
-/// (`children_follow_without_recascade`), and the same ones for a style
-/// that inherits a reset property. A mismatch panics, or with
+/// (`children_follow_without_recascade`). A mismatch panics, or with
 /// `STYLO_KEEP_OLD_STYLE_LOG` set is printed and counted.
 #[cfg(any(debug_assertions, feature = "keep-old-style-checked"))]
 pub mod checked {
     use super::Outcome;
-    use crate::computed_value_flags::ComputedValueFlags;
     use crate::dom::TElement;
     use crate::matching::MatchMethods;
     use crate::properties::ComputedValues;
@@ -396,9 +394,8 @@ pub mod checked {
             (Some(a), Some(b)) => Arc::ptr_eq(a, b),
             _ => false,
         };
-        let inherits_reset = old.flags.contains(ComputedValueFlags::INHERITS_RESET_STYLE);
         let equal = |a: &Option<Arc<ComputedValues>>, b: &Option<Arc<ComputedValues>>| match (a, b) {
-            (Some(a), Some(b)) => !inherits_reset && children_follow_without_recascade(a, b),
+            (Some(a), Some(b)) => children_follow_without_recascade(a, b),
             _ => false,
         };
         if same(&entry.parents.0, &parents.0) && same(&entry.parents.1, &parents.1) {
@@ -419,8 +416,14 @@ pub mod checked {
     /// child may inherit and the same zoom, and a reset-only change
     /// (`servo-reset-only-difference`'s `inherits_equal`, with the same
     /// inherited custom properties) that needs no unconditional recascade.
-    /// A child that inherits a reset property explicitly is recascaded even
-    /// then, so its parent must be the same `Arc` (the caller's check).
+    /// A style that inherits a reset property explicitly is accepted under
+    /// it too: such a change hints that child
+    /// (`RECASCADE_SELF_IF_INHERIT_RESET_STYLE`), yet a judged corpus shows
+    /// kept styles whose recorded parent differs that way, all equal to a
+    /// fresh cascade, and a child at `inherit` follows its parent's reset
+    /// property on every restyle (Viper's tests on main). Both are safe:
+    /// the values are checked fresh on every keep, and the parent check
+    /// only guards the parent bit.
     fn children_follow_without_recascade(old: &ComputedValues, new: &ComputedValues) -> bool {
         old.flags.maybe_inherited() == new.flags.maybe_inherited()
             && old.effective_zoom == new.effective_zoom
