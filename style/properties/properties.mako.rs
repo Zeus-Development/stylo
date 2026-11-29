@@ -2037,12 +2037,15 @@ impl ComputedValuesInner {
     }
 
     /// VIPER-PATCH(keep-equal-style): whether `other` holds every value of
-    /// this style: the same rule node, then the flags, the writing mode, the
+    /// this style: the same rule node (required, below), then the flags, the writing mode, the
     /// effective zoom, every style struct (by pointer or by value), the
     /// custom properties, the `attr()` references and the visited style, by
     /// the same rule. The destructuring names every field, so a field added
     /// to this struct fails to build until it is compared here, and the
-    /// struct list is the template's own. `finish_restyle` keeps the old
+    /// struct list is the template's own. Below these fields, equality is
+    /// each value's own `PartialEq`, as the style difference uses it (a
+    /// struct's derived one, `Font`'s over its longhands and hash, a custom
+    /// property's text). `finish_restyle` keeps the old
     /// style when the new one has the same values, so that an element whose
     /// restyle changed nothing keeps its `Arc`, its children inherit that
     /// `Arc`, and its damage is found at once.
@@ -2059,8 +2062,11 @@ impl ComputedValuesInner {
             rules,
             visited_style,
         } = self;
-        // The rule node first: an identity check, so that a style matched
-        // to other rules is refused before any value is compared.
+        // The rule node first, by identity. It is required, not only a
+        // fast refusal: the kept style's rules are what a later cascade-only
+        // restyle, the animation levels' replacement and the sharing cache's
+        // `lookup_by_rules` cascade from, so equal values reached through
+        // other rules must take the new style.
         *rules == other.rules
             && *flags == other.flags
             && *writing_mode == other.writing_mode
