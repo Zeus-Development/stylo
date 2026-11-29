@@ -194,6 +194,7 @@ apart from the packaging files.
 | `position-visibility-anchor-keywords` | `stylo`: `values/specified/position.rs`, `properties/longhands.toml`, `properties/declaration_block.rs` (its tests) | Standard: CSS Anchor Positioning 1 section 6.6 renamed `position-visibility`'s `anchors-valid` and `anchors-visible` to `anchor-valid` and `anchor-visible`, the initial value, and lets a user agent take the old names as legacy value aliases; upstream still parsed and serialized only the old names, so `anchor-visible` was refused. The new names parse and serialize, in the grammar's order; `anchors-visible` parses as the alias of `anchor-visible` and serializes as it, and `anchors-valid`, an optional alias, is not taken | `viper-style::cascade position_visibility::position_visibility_takes_the_anchor_keywords` | Candidate; draft to the owner first | Viper STYLE-POSITION-VISIBILITY-1 | 50 / 59 |
 | `animation-sample-replacements` | `stylo`: `matching.rs`, `data.rs`, `traversal.rs`, `invalidation/element/restyle_hints.rs` | Performance: a servo build samples animations in a normal traversal, with no animation-only traversal before it, and upstream asserted that no animation replacement hint reaches one; an embedder that only moved the timeline could restyle an animated element only by matching it or by cascading it from its last rules, after which `process_animations` cascaded its underlying style and, as every set is marked changed, the whole style again: three cascades for one new set of values. In a normal traversal the animation replacement hints now replace the element's transitions and animations levels with the set's values at the context's time before its one cascade, the servo `process_animations` learns whether that replacement was the restyle's only change (`levels_replaced`), and then cascades no underlying style (no other rule and no parent's style changed, so the recorded underlying values hold) and clears the set's changed mark, so that only a change of the set made in that step (a transition started or cancelled) cascades the style again; a pseudo-element's levels are replaced as before | `viper-style cascade::document::sample_tests::each_sampled_case_computes_what_a_restyle_from_scratch_does_without_matching` | Candidate; draft to the owner first | Viper STYLO-ANIMATION-CASCADE-COST-1 | 79 / 0 |
 | `background-clip-text-border-area` | `stylo`: `values/specified/background.rs`, `properties/shorthands.rs`, `properties/declaration_block.rs` (its tests); `stylo_static_prefs`: `preferences.toml` | Standard: CSS Backgrounds 4 section 2.8 gives `background-clip` the grammar `<visual-box> | [ border-area || text ]`; upstream parsed `text` in its other build only and `border-area` behind a preference that is off, and had no value for the two together, so servo builds dropped the declaration. Both keywords parse in every build, together as one value in either order serialized `border-area text`, any other combination refused, and the `background` shorthand sets `background-origin` to `border-box` for a value valid only in `background-clip` when no box is given (section 2.12) | `viper-style::cascade background_clip::background_clip_text_and_border_area_compute` | Candidate; draft to the owner first | Viper STYLE-BACKGROUND-CLIP-TEXT-1 | 54 / 121 |
+| `keep-equal-style` | `stylo`: `matching.rs`, `properties/properties.mako.rs` | Performance: an incremental restyle whose new style has the old one's values (the same rule node, then every style struct, the custom properties, the flags, the writing mode, the effective zoom, the `attr()` references and the visited style, compared field by field in a destructuring that names every field and over the template's own struct list) keeps the old `Arc`, the primary style's and each eager pseudo-element's, before the damage is computed and before the children cascade. Upstream stored a new, equal `Arc` each time, so each child's style difference compared the parent's whole custom-property map by value, and identity never held across a restyle that changed nothing | `viper-style::cascade equal_styles::a_restyle_that_changes_nothing_keeps_every_style` | Candidate; draft to the owner first | Viper STYLE-INCREMENTAL-PASS-COST-3 | 86 / 0 |
 "Lines" counts added lines in the patched file, comments included, above
 and inside the test module. The `miri` proof is Viper's gate step `miri`, which runs
 `viper-style`'s API tests (selectors over Viper's DOM, through these thin
@@ -2988,6 +2989,46 @@ Problem, change, every spot, the Miri commands and the before/after results:
   `CSS.supports`' answers.
 - **Commands.** `cargo test -p stylo --features servo --lib`.
 - **Upstream.** Standard, so a candidate; a draft goes to the Viper owner
+  first.
+
+## Patch `keep-equal-style`
+
+- **Problem.** `finish_restyle` stored each restyle's new styles, a new
+  `Arc` even when every value was the old one's: an attribute or sheet
+  change that a selector reads restyles elements whose rules and values do
+  not change. The children then inherit the new `Arc`s, and each child's
+  `compute_style_difference` finds its custom properties in new maps, so it
+  compares them by value; with many custom properties on the root, that is
+  most of such a restyle's time. An embedder's identity of styles never
+  held across a restyle that changed nothing.
+- **Change.** `ComputedValues::same_values` (servo builds) holds when two
+  styles are for the same pseudo-element, or none, and have the same rule
+  node (by identity, checked first, so a style matched to other rules is
+  refused at once), the same flags, writing mode and effective zoom, every
+  style struct equal (by pointer or by value), the same custom properties
+  and `attr()` references, and visited styles that are the same by this
+  rule. The struct list is the template's own, and the other fields are
+  compared through destructurings that name every field, so a field added
+  later fails to build until it is compared. `finish_restyle` puts back the
+  old primary style, and each old eager pseudo-element style, whose new
+  style has the same values (`keep_equal_styles`), before the damage is
+  computed and before the children cascade: the damage is then found by
+  pointer, and the children inherit the old `Arc`s. A style with any value
+  changed is stored as before; single equal structs inside a changed style
+  are not kept.
+- **Spots.** `style/matching.rs` (`keep_equal_styles`, its call in
+  `finish_restyle`), `style/properties/properties.mako.rs`
+  (`same_values`).
+- **Fork tests.** None: equal styles need a cascade, which the Viper proofs
+  give.
+- **Viper proof.**
+  `equal_styles::a_restyle_that_changes_nothing_keeps_every_style` and the
+  tests beside it: a repeated restyle that changes nothing, and a new
+  `Arc` for an inherited struct, a reset struct, an inherited and a
+  registered non-inherited custom property, a change through the parent
+  alone and a flag-only change.
+- **Commands.** `cargo test -p stylo --features servo --lib`.
+- **Upstream.** Generic, so a candidate; a draft goes to the Viper owner
   first.
 
 ## Retired patches
