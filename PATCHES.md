@@ -197,6 +197,7 @@ apart from the packaging files.
 | `keep-equal-style` | `stylo`: `matching.rs`, `properties/properties.mako.rs` | Performance: an incremental restyle whose new style has the old one's values (the same rule node, then every style struct, the custom properties, the flags, the writing mode, the effective zoom, the `attr()` references and the visited style, compared field by field in a destructuring that names every field and over the template's own struct list) keeps the old `Arc`, the primary style's and each eager pseudo-element's, before the damage is computed and before the children cascade. Upstream stored a new, equal `Arc` each time, so each child's style difference compared the parent's whole custom-property map by value, and identity never held across a restyle that changed nothing | `viper-style::cascade equal_styles::a_restyle_that_changes_nothing_keeps_every_style` | Candidate; draft to the owner first | Viper STYLE-INCREMENTAL-PASS-COST-3 | 97 / 0 |
 | `keep-old-style` | `stylo`: `keep_old_style.rs` (new), `style_resolver.rs`, `traversal.rs`, `matching.rs`, `data.rs`, `context.rs`, `properties/cascade.rs`, `lib.rs`, `Cargo.toml` | Performance: an element that the traversal matches again to its old rule node, whose other cascade inputs cannot have changed, keeps its old style without a cascade, and each eager pseudo-element under the same rule once its element kept its style. The other inputs: the parent and layout parent kept their primary `Arc` in this traversal (a new `ElementDataFlags` bit, rewritten on every visit); no recascade-only hint or rule replacement; the old style read no font metrics, container size, tree-counting function or `attr()`; the same visited rules and matching flags; no `@starting-style`; and the embedder's switch on (`StyleSystemOptions::keep_old_styles`, off by default). Builds with debug assertions, or the feature `keep-old-style-checked`, cascade each kept style anyway and require the same values, but for the flags a rule cache hit copies from the style that filled its entry. Upstream cascaded every restyled element, and its rule cache refuses styles that substitute `var()` in a reset property | `viper-style::cascade keep_old_style::a_rematch_to_the_same_rules_keeps_the_style` | Candidate; draft to the owner first | Viper STYLE-INCREMENTAL-PASS-COST-5 | 633 / 0 |
 | `text-decoration-inset-longhand` | `stylo`: `properties/longhands.toml`, `values/computed/text.rs`, `properties/declaration_block.rs` (its tests); `stylo_static_prefs`: `preferences.toml` | Standard: CSS Text Decoration 4's `text-decoration-inset` (section 2.6) sat behind upstream's `layout.unimplemented` preference, which servo builds never set, so an author's inset was dropped and no embedder could shorten a decoration line by it; the gate goes and its percentages parse, so its grammar is the specification's `<length-percentage>{1,2} | auto`, and its `auto` animates as half the decoration's thickness, at least 1px and at most 2px, where upstream's servo value grew with the font size alone | `viper-style::cascade text_decoration_inset::text_decoration_inset_computes_and_animates` | Candidate; draft to the owner first | Viper STYLE-TEXT-DECORATION-INSET-1 | 27 / 55 |
+| `has-ancestor-earlier-sibling` | `stylo`: `invalidation/element/relative_selector.rs` | Correctness: a change below a later sibling's subtree that a `:has(~ X Y)` searches (an insertion, or an attribute or state change) climbs, in `invalidate_upwards`'s `AncestorEarlierSibling`, the ancestors on the descendant search path and scans each one's earlier siblings for an anchor. Upstream ended the whole walk at the first earlier sibling off the sibling search path, so an ancestor whose earlier sibling had only been searched as a descendant hid the anchors before every higher ancestor. The scan now ends for that ancestor only, and the climb goes on | `viper-style::cascade_properties an_insertion_deep_in_a_later_sibling_restyles_its_has_anchor` | Candidate; draft to the owner first | Viper STYLE-HAS-SIBLING-DESCENDANT-INSERT-1 | 5 / 0 |
 "Lines" counts added lines in the patched file, comments included, above
 and inside the test module. The `miri` proof is Viper's gate step `miri`, which runs
 `viper-style`'s API tests (selectors over Viper's DOM, through these thin
@@ -3156,6 +3157,34 @@ Problem, change, every spot, the Miri commands and the before/after results:
   length sampled halfway.
 - **Commands.** `cargo test -p stylo --features servo --lib`.
 - **Upstream.** Standard, so a candidate; a draft goes to the Viper owner
+  first.
+
+## Patch `has-ancestor-earlier-sibling`
+
+- **Problem.** For `div:has(~ section .c)`, a `.c` inserted (or given its
+  class) inside the `section`'s subtree reaches the anchor through
+  `invalidate_upwards`'s `AncestorEarlierSibling`: the climb goes up the
+  ancestors on the descendant search path, and at each one scans its
+  earlier siblings, which lie on the sibling search path up to the anchor.
+  The scan returned from the whole walk at the first earlier sibling off
+  that path. Below the `section`, an ancestor's earlier sibling is off it
+  (it was searched as a descendant, not as a later sibling), so the walk
+  ended there and never reached the `section` and the anchor before it.
+- **Change.** That scan breaks instead, ending the scan of this ancestor's
+  siblings only; the climb goes on to the next ancestor. Within one level
+  the early stop is sound: an anchor further back would have flagged every
+  sibling after it.
+- **Spots.** `style/invalidation/element/relative_selector.rs`
+  (`invalidate_upwards`, `AncestorEarlierSibling`).
+- **Fork tests.** None: the walk needs a DOM and a restyle, which the
+  Viper proofs give.
+- **Viper proof.** `cascade_properties::an_insertion_deep_in_a_later_sibling_restyles_its_has_anchor`
+  (the property test's counterexample: a `div.c` inserted two levels below
+  the `section` after the anchor) and
+  `a_class_deep_in_a_later_sibling_restyles_its_has_anchor` (the class added
+  to an existing element there): each restyle equals a restyle from scratch.
+- **Commands.** `cargo test -p stylo --features servo --lib`.
+- **Upstream.** Generic, so a candidate; a draft goes to the Viper owner
   first.
 
 ## Retired patches

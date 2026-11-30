@@ -944,7 +944,11 @@ where
                             &sib,
                             ElementSelectorFlags::RELATIVE_SELECTOR_SEARCH_DIRECTION_SIBLING,
                         ) {
-                            return;
+                            // VIPER-PATCH(has-ancestor-earlier-sibling): the
+                            // next ancestor's earlier siblings, not the end of
+                            // the walk: an earlier sibling off the sibling
+                            // search path ends this ancestor's scan only.
+                            break;
                         }
                         self.handle_anchor(sib, invalidation.dependency, invalidation.host);
                         sibling = sib.prev_sibling_element();
