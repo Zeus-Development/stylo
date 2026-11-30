@@ -198,6 +198,7 @@ apart from the packaging files.
 | `keep-old-style` | `stylo`: `keep_old_style.rs` (new), `style_resolver.rs`, `traversal.rs`, `matching.rs`, `data.rs`, `context.rs`, `properties/cascade.rs`, `lib.rs`, `Cargo.toml` | Performance: an element that the traversal matches again to its old rule node, whose other cascade inputs cannot have changed, keeps its old style without a cascade, and each eager pseudo-element under the same rule once its element kept its style. The other inputs: the parent and layout parent kept their primary `Arc` in this traversal (a new `ElementDataFlags` bit, rewritten on every visit); no recascade-only hint or rule replacement; the old style read no font metrics, container size, tree-counting function or `attr()`; the same visited rules and matching flags; no `@starting-style`; and the embedder's switch on (`StyleSystemOptions::keep_old_styles`, off by default). Builds with debug assertions, or the feature `keep-old-style-checked`, cascade each kept style anyway and require the same values, but for the flags a rule cache hit copies from the style that filled its entry. Upstream cascaded every restyled element, and its rule cache refuses styles that substitute `var()` in a reset property | `viper-style::cascade keep_old_style::a_rematch_to_the_same_rules_keeps_the_style` | Candidate; draft to the owner first | Viper STYLE-INCREMENTAL-PASS-COST-5 | 633 / 0 |
 | `text-decoration-inset-longhand` | `stylo`: `properties/longhands.toml`, `values/computed/text.rs`, `properties/declaration_block.rs` (its tests); `stylo_static_prefs`: `preferences.toml` | Standard: CSS Text Decoration 4's `text-decoration-inset` (section 2.6) sat behind upstream's `layout.unimplemented` preference, which servo builds never set, so an author's inset was dropped and no embedder could shorten a decoration line by it; the gate goes and its percentages parse, so its grammar is the specification's `<length-percentage>{1,2} | auto`, and its `auto` animates as half the decoration's thickness, at least 1px and at most 2px, where upstream's servo value grew with the font size alone | `viper-style::cascade text_decoration_inset::text_decoration_inset_computes_and_animates` | Candidate; draft to the owner first | Viper STYLE-TEXT-DECORATION-INSET-1 | 27 / 55 |
 | `has-ancestor-earlier-sibling` | `stylo`: `invalidation/element/relative_selector.rs` | Correctness: a change below a later sibling's subtree that a `:has(~ X Y)` searches (an insertion, or an attribute or state change) climbs, in `invalidate_upwards`'s `AncestorEarlierSibling`, the ancestors on the descendant search path and scans each one's earlier siblings for an anchor. Upstream ended the whole walk at the first earlier sibling off the sibling search path, so an ancestor whose earlier sibling had only been searched as a descendant hid the anchors before every higher ancestor. The scan now ends for that ancestor only, and the climb goes on | `viper-style::cascade_properties an_insertion_deep_in_a_later_sibling_restyles_its_has_anchor` | Candidate; draft to the owner first | Viper STYLE-HAS-SIBLING-DESCENDANT-INSERT-1 | 5 / 0 |
+| `light-dark-images` | `stylo_static_prefs`: `preferences.toml`, `src/lib.rs` (its test) | Standard: CSS Color 5's `light-dark()` takes two images wherever an image is expected and computes to the one the element's used color scheme picks, `none` computing to `image(transparent)`; upstream parses and computes that form behind `layout.css.light-dark.images.enabled`, off in servo builds, so a declaration holding it was dropped. The preference is on; the parse and the computed value are upstream's, unchanged | `viper-style::cascade light_dark_images::light_dark_images_compute_by_color_scheme` | Candidate; draft to the owner first | Viper STYLE-LIGHT-DARK-IMAGES-1 | 5 / 2 |
 "Lines" counts added lines in the patched file, comments included, above
 and inside the test module. The `miri` proof is Viper's gate step `miri`, which runs
 `viper-style`'s API tests (selectors over Viper's DOM, through these thin
@@ -3184,6 +3185,30 @@ Problem, change, every spot, the Miri commands and the before/after results:
   `a_class_deep_in_a_later_sibling_restyles_its_has_anchor` (the class added
   to an existing element there): each restyle equals a restyle from scratch.
 - **Commands.** `cargo test -p stylo --features servo --lib`.
+- **Upstream.** Generic, so a candidate; a draft goes to the Viper owner
+  first.
+
+## Patch `light-dark-images`
+
+- **Problem.** CSS Color 5 lets `light-dark()` take two images wherever an
+  image is expected (`background-image`, `list-style-image`,
+  `border-image-source`, `content`, ...), computed to the one the
+  element's used color scheme picks, `none` computing to
+  `image(transparent)`. Upstream parses and computes that form
+  (`specified::Image`'s `light-dark` arm, `computed::Image`'s
+  `to_computed_value`) behind `layout.css.light-dark.images.enabled`, off
+  in servo builds, so a declaration holding it was dropped as invalid.
+- **Change.** The preference is on. The parse, the computed value and the
+  rule cache's color-scheme dependency are upstream's, unchanged.
+- **Spots.** `stylo_static_prefs/preferences.toml` (the preference) and
+  `stylo_static_prefs/src/lib.rs` (its test).
+- **Fork tests.** `test_basic_preferences` asserts the preference.
+- **Viper proof.**
+  `light_dark_images::light_dark_images_compute_by_color_scheme`: the
+  computed value of each property under a light, a dark, an inherited and
+  a `normal` color scheme, `none` as `image(rgba(0, 0, 0, 0))`, and the
+  forms the grammar refuses.
+- **Commands.** `cargo test -p stylo_static_prefs`.
 - **Upstream.** Generic, so a candidate; a draft goes to the Viper owner
   first.
 

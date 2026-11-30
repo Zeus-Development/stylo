@@ -37,7 +37,11 @@
 # stylesheets; upstream's servo default leaves it off. Proof:
 # Viper's `cascade::has_in_a_stylesheet`.
 "layout.css.has-selector.enabled" = true
-"layout.css.light-dark.images.enabled" = false
+# VIPER-PATCH(light-dark-images): `light-dark()` takes two images where an
+# image is expected (CSS Color 5), computed to the one the used color scheme
+# picks, `none` as `image(transparent)`; upstream's servo default leaves it
+# out. Proof: Viper's `light_dark_images::light_dark_images_compute_by_color_scheme`.
+"layout.css.light-dark.images.enabled" = true
 "layout.css.line-clamp.enabled" = false
 "layout.css.margin-rules.enabled" = false
 "layout.css.marker.restricted" = true

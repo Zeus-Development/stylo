@@ -24,4 +24,6 @@ fn test_basic_preferences() {
     // `style()` queries, parse.
     assert!(pref!("layout.container-queries.enabled"));
     assert!(pref!("layout.css.style-queries.enabled"));
+    // VIPER-PATCH(light-dark-images): `light-dark()` images parse.
+    assert!(pref!("layout.css.light-dark.images.enabled"));
 }
