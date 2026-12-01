@@ -199,6 +199,7 @@ apart from the packaging files.
 | `text-decoration-inset-longhand` | `stylo`: `properties/longhands.toml`, `values/computed/text.rs`, `properties/declaration_block.rs` (its tests); `stylo_static_prefs`: `preferences.toml` | Standard: CSS Text Decoration 4's `text-decoration-inset` (section 2.6) sat behind upstream's `layout.unimplemented` preference, which servo builds never set, so an author's inset was dropped and no embedder could shorten a decoration line by it; the gate goes and its percentages parse, so its grammar is the specification's `<length-percentage>{1,2} | auto`, and its `auto` animates as half the decoration's thickness, at least 1px and at most 2px, where upstream's servo value grew with the font size alone | `viper-style::cascade text_decoration_inset::text_decoration_inset_computes_and_animates` | Candidate; draft to the owner first | Viper STYLE-TEXT-DECORATION-INSET-1 | 27 / 55 |
 | `has-ancestor-earlier-sibling` | `stylo`: `invalidation/element/relative_selector.rs` | Correctness: a change below a later sibling's subtree that a `:has(~ X Y)` searches (an insertion, or an attribute or state change) climbs, in `invalidate_upwards`'s `AncestorEarlierSibling`, the ancestors on the descendant search path and scans each one's earlier siblings for an anchor. Upstream ended the whole walk at the first earlier sibling off the sibling search path, so an ancestor whose earlier sibling had only been searched as a descendant hid the anchors before every higher ancestor. The scan now ends for that ancestor only, and the climb goes on | `viper-style::cascade_properties an_insertion_deep_in_a_later_sibling_restyles_its_has_anchor` | Candidate; draft to the owner first | Viper STYLE-HAS-SIBLING-DESCENDANT-INSERT-1 | 5 / 0 |
 | `light-dark-images` | `stylo_static_prefs`: `preferences.toml`, `src/lib.rs` (its test) | Standard: CSS Color 5's `light-dark()` takes two images wherever an image is expected and computes to the one the element's used color scheme picks, `none` computing to `image(transparent)`; upstream parses and computes that form behind `layout.css.light-dark.images.enabled`, off in servo builds, so a declaration holding it was dropped. The preference is on; the parse and the computed value are upstream's, unchanged | `viper-style::cascade light_dark_images::light_dark_images_compute_by_color_scheme` | Candidate; draft to the owner first | Viper STYLE-LIGHT-DARK-IMAGES-1 | 5 / 2 |
+| `servo-pointer-events-svg-values` | `stylo`: `values/specified/ui.rs`, `properties/declaration_block.rs` (its test) | Standard: SVG 2 section 15.6 gives `pointer-events` the values `visiblePainted`, `visibleFill`, `visibleStroke`, `visible`, `painted`, `fill`, `stroke`, `all` and `bounding-box` beside `auto` and `none`; upstream built the first eight in its gecko build only and `bounding-box` in neither, so a servo build dropped a declaration of any of them and the element kept the inherited value. The eight build in servo builds too and `bounding-box` is added there (gecko builds keep upstream's set); each parses case-insensitively and serializes in lowercase, as the derived parser and serializer give | `viper-style::cascade pointer_events::pointer_events_svg_values_compute_and_inherit` | Candidate; draft to the owner first | Viper STYLE-POINTER-EVENTS-SVG-1 | 6 / 35 |
 "Lines" counts added lines in the patched file, comments included, above
 and inside the test module. The `miri` proof is Viper's gate step `miri`, which runs
 `viper-style`'s API tests (selectors over Viper's DOM, through these thin
@@ -3210,6 +3211,36 @@ Problem, change, every spot, the Miri commands and the before/after results:
   forms the grammar refuses.
 - **Commands.** `cargo test -p stylo_static_prefs`.
 - **Upstream.** Generic, so a candidate; a draft goes to the Viper owner
+  first.
+
+## Patch `servo-pointer-events-svg-values`
+
+- **Problem.** SVG 2 section 15.6 defines `pointer-events` as `auto |
+  bounding-box | visiblePainted | visibleFill | visibleStroke | visible |
+  painted | fill | stroke | all | none`, which decides the parts of an SVG
+  element (its fill, its stroke, its bounding box) that pointer events
+  hit, and whether `visibility` and the paints count. Upstream's
+  `PointerEvents` built every value but `auto` and `none` in its gecko
+  build only, and has no `bounding-box`, so a servo build dropped such a
+  declaration as invalid.
+- **Change.** The eight gecko-only variants build in servo builds too, and
+  a `BoundingBox` variant builds in servo builds; gecko builds keep
+  upstream's set. The derived parser takes each keyword
+  case-insensitively, and the derived serializer writes it in lowercase
+  (`visiblepainted`), the forms WPT's `pointer-events-valid.svg` and
+  `pointer-events-computed.svg` expect. The property stays inherited and
+  discretely animated; what each value hits is the embedder's.
+- **Spots.** `style/values/specified/ui.rs` (`PointerEvents`) and
+  `style/properties/declaration_block.rs` (its test).
+- **Fork tests.** `servo_pointer_events_svg_values_tests::pointer_events_parses_its_svg_values`:
+  every value and two case variants parse and serialize; the forms the
+  grammar refuses are dropped; the initial value is `auto`.
+- **Viper proof.**
+  `pointer_events::pointer_events_svg_values_compute_and_inherit`: each
+  value's specified, computed and serialized forms, from a declaration and
+  from the presentation attribute, inherited into SVG and HTML children.
+- **Commands.** `cargo test -p stylo --features servo --lib`.
+- **Upstream.** Standard, so a candidate; a draft goes to the Viper owner
   first.
 
 ## Retired patches

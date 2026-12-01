@@ -274,22 +274,20 @@ pub enum MozTheme {
 pub enum PointerEvents {
     Auto,
     None,
-    #[cfg(feature = "gecko")]
+    // VIPER-PATCH(servo-pointer-events-svg-values): SVG 2's values (section
+    // 15.6) in servo builds too, where upstream built them in its gecko
+    // build only, and `bounding-box`, which upstream builds in neither;
+    // gecko builds keep upstream's set.
     Visiblepainted,
-    #[cfg(feature = "gecko")]
     Visiblefill,
-    #[cfg(feature = "gecko")]
     Visiblestroke,
-    #[cfg(feature = "gecko")]
     Visible,
-    #[cfg(feature = "gecko")]
     Painted,
-    #[cfg(feature = "gecko")]
     Fill,
-    #[cfg(feature = "gecko")]
     Stroke,
-    #[cfg(feature = "gecko")]
     All,
+    #[cfg(feature = "servo")]
+    BoundingBox,
 }
 
 /// Internal property to represent the inert attribute state:

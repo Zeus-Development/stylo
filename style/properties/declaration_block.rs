@@ -2687,3 +2687,38 @@ mod text_decoration_inset_tests {
         assert_eq!(declared("text-decoration", "underline 1px 2px"), None);
     }
 }
+
+// VIPER-PATCH(servo-pointer-events-svg-values): the patch's fork test.
+#[cfg(test)]
+mod servo_pointer_events_svg_values_tests {
+    use super::servo_scrollbars_margin_trim_tests::declared;
+    use crate::properties::longhands::pointer_events;
+    use style_traits::ToCss;
+
+    #[test]
+    fn pointer_events_parses_its_svg_values() {
+        for (css, serialized) in [
+            ("auto", "auto"),
+            ("none", "none"),
+            ("visiblePainted", "visiblepainted"),
+            ("visibleFill", "visiblefill"),
+            ("visibleStroke", "visiblestroke"),
+            ("visible", "visible"),
+            ("painted", "painted"),
+            ("fill", "fill"),
+            ("stroke", "stroke"),
+            ("all", "all"),
+            ("bounding-box", "bounding-box"),
+            ("VISIBLEFILL", "visiblefill"),
+            ("Bounding-Box", "bounding-box"),
+        ] {
+            let found = declared("pointer-events", css);
+            assert_eq!(found.as_deref(), Some(serialized), "{css}");
+        }
+        for css in ["visible-painted", "boundingbox", "visible fill", "auto none", "1"] {
+            assert_eq!(declared("pointer-events", css), None, "{css}");
+        }
+        let initial = pointer_events::get_initial_value();
+        assert_eq!(initial.to_css_string(), "auto");
+    }
+}
