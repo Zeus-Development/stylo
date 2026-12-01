@@ -630,12 +630,21 @@ pub trait ToMatrix {
 pub trait ToRadians {
     /// Return the radians value as a 64-bit floating point value.
     fn radians64(&self) -> Result<f64, ()>;
+
+    /// VIPER-PATCH(exact-quarter-turns): the value in degrees, which
+    /// `radians64` converts.
+    fn degrees32(&self) -> Result<f32, ()>;
 }
 
 impl ToRadians for computed::angle::Angle {
     #[inline]
     fn radians64(&self) -> Result<f64, ()> {
         Ok(computed::angle::Angle::radians64(self))
+    }
+
+    #[inline]
+    fn degrees32(&self) -> Result<f32, ()> {
+        Ok(self.degrees())
     }
 }
 
@@ -645,6 +654,52 @@ impl ToRadians for SpecifiedAngle {
         let degrees = self.degrees().ok_or(())?;
         Ok(computed::angle::Angle::from_degrees(degrees).radians64())
     }
+
+    #[inline]
+    fn degrees32(&self) -> Result<f32, ()> {
+        self.degrees().ok_or(())
+    }
+}
+
+/// VIPER-PATCH(exact-quarter-turns): the rotation by `degrees` about the
+/// unit vector (`x`, `y`, `z`), as euclid's `Transform3D::rotation` builds
+/// it, but with the exact sine and cosine (0 and ±1) when `degrees` is a
+/// whole multiple of a quarter turn, where `sin` and `cos` of the radians
+/// leave residue such as 6.1e-17 (CSS Transforms 1 section 9 asks for the
+/// mathematical rotation). Every other angle takes euclid's path unchanged.
+fn rotation(x: f64, y: f64, z: f64, degrees: f32) -> Transform3D<f64> {
+    if degrees % 90. != 0. {
+        let theta = computed::angle::Angle::from_degrees(degrees).radians64();
+        return Transform3D::rotation(x, y, z, euclid::Angle::radians(theta));
+    }
+    // `%` is exact, so the quotient is a whole number from -3 to 3.
+    let (sin, cos) = match ((degrees % 360.) / 90.) as i32 {
+        0 => (0., 1.),
+        1 | -3 => (1., 0.),
+        2 | -2 => (0., -1.),
+        _ => (-1., 0.),
+    };
+    // euclid's terms: sin(θ/2)·cos(θ/2) = sin θ / 2, sin²(θ/2) = (1 − cos θ) / 2.
+    let (sc, sq) = (sin / 2., (1. - cos) / 2.);
+    let (xx, yy, zz) = (x * x, y * y, z * z);
+    Transform3D::new(
+        1. - 2. * (yy + zz) * sq,
+        2. * (x * y * sq + z * sc),
+        2. * (x * z * sq - y * sc),
+        0.,
+        2. * (x * y * sq - z * sc),
+        1. - 2. * (xx + zz) * sq,
+        2. * (y * z * sq + x * sc),
+        0.,
+        2. * (x * z * sq + y * sc),
+        2. * (y * z * sq - x * sc),
+        1. - 2. * (xx + yy) * sq,
+        0.,
+        0.,
+        0.,
+        0.,
+        1.,
+    )
 }
 
 /// Convert a number type into a float.
@@ -712,33 +767,19 @@ where
         let reference_width = reference_box.map(|v| v.size.width);
         let reference_height = reference_box.map(|v| v.size.height);
         let matrix = match *self {
+            // VIPER-PATCH(exact-quarter-turns): rotations by `rotation`.
             Rotate3D(ref ax, ref ay, ref az, ref theta) => {
-                let theta = theta.radians64()?;
-                let (ax, ay, az, theta) = get_normalized_vector_and_angle(
+                let (ax, ay, az, degrees) = get_normalized_vector_and_angle(
                     ax.to_f32()?,
                     ay.to_f32()?,
                     az.to_f32()?,
-                    theta,
+                    theta.degrees32()?,
                 );
-                Transform3D::rotation(
-                    ax as f64,
-                    ay as f64,
-                    az as f64,
-                    euclid::Angle::radians(theta),
-                )
+                rotation(ax as f64, ay as f64, az as f64, degrees)
             },
-            RotateX(ref theta) => {
-                let theta = euclid::Angle::radians(theta.radians64()?);
-                Transform3D::rotation(1., 0., 0., theta)
-            },
-            RotateY(ref theta) => {
-                let theta = euclid::Angle::radians(theta.radians64()?);
-                Transform3D::rotation(0., 1., 0., theta)
-            },
-            RotateZ(ref theta) | Rotate(ref theta) => {
-                let theta = euclid::Angle::radians(theta.radians64()?);
-                Transform3D::rotation(0., 0., 1., theta)
-            },
+            RotateX(ref theta) => rotation(1., 0., 0., theta.degrees32()?),
+            RotateY(ref theta) => rotation(0., 1., 0., theta.degrees32()?),
+            RotateZ(ref theta) | Rotate(ref theta) => rotation(0., 0., 1., theta.degrees32()?),
             Perspective(ref p) => {
                 let px = match p {
                     PerspectiveFunction::None => f32::INFINITY,
@@ -1154,4 +1195,62 @@ pub enum TransformStyle {
     Flat,
     #[css(keyword = "preserve-3d")]
     Preserve3d,
+}
+
+// VIPER-PATCH(exact-quarter-turns): the patch's fork tests.
+#[cfg(test)]
+mod exact_quarter_turns_tests {
+    use super::{rotation, ToMatrix};
+    use crate::values::computed::angle::Angle;
+    use crate::values::computed::transform::TransformOperation;
+    use crate::values::specified::angle::{Angle as SpecifiedAngle, AngleUnit, NoCalcAngle};
+    use crate::values::specified::transform::TransformOperation as SpecifiedOperation;
+    use euclid::default::Transform3D;
+
+    /// The matrix of `rotate(<degrees>)` as a computed value.
+    fn rotate(degrees: f32) -> Transform3D<f64> {
+        let operation = TransformOperation::Rotate(Angle::from_degrees(degrees));
+        operation.to_3d_matrix(None).unwrap()
+    }
+
+    /// The 2D part `[a, b, c, d]` of `matrix`.
+    fn abcd(matrix: Transform3D<f64>) -> [f64; 4] {
+        [matrix.m11, matrix.m12, matrix.m21, matrix.m22]
+    }
+
+    #[test]
+    fn quarter_turns_are_exact() {
+        assert_eq!(abcd(rotate(90.)), [0., 1., -1., 0.]);
+        assert_eq!(abcd(rotate(180.)), [-1., 0., 0., -1.]);
+        assert_eq!(abcd(rotate(270.)), [0., -1., 1., 0.]);
+        assert_eq!(abcd(rotate(360.)), [1., 0., 0., 1.]);
+        assert_eq!(abcd(rotate(-90.)), [0., -1., 1., 0.]);
+        assert_eq!(abcd(rotate(-450.)), [0., -1., 1., 0.]);
+        assert_eq!(abcd(rotate(720.)), [1., 0., 0., 1.]);
+        let x = TransformOperation::RotateX(Angle::from_degrees(90.));
+        let x = x.to_3d_matrix(None).unwrap();
+        assert_eq!([x.m22, x.m23, x.m32, x.m33], [0., 1., -1., 0.]);
+        let y = TransformOperation::RotateY(Angle::from_degrees(-180.));
+        let y = y.to_3d_matrix(None).unwrap();
+        assert_eq!([y.m11, y.m13, y.m31, y.m33], [-1., 0., 0., -1.]);
+    }
+
+    #[test]
+    fn quarter_turns_in_other_units_are_exact() {
+        for (unit, value) in [(AngleUnit::Turn, 0.25), (AngleUnit::Grad, 100.), (AngleUnit::Deg, 90.)] {
+            let angle = SpecifiedAngle::new(NoCalcAngle::new(unit, value));
+            let matrix = SpecifiedOperation::RotateZ(angle).to_3d_matrix(None).unwrap();
+            assert_eq!(abcd(matrix), [0., 1., -1., 0.], "{unit:?}");
+        }
+    }
+
+    #[test]
+    fn other_angles_are_euclid_s() {
+        for degrees in [45f32, 89.99, 1.5707963, -30., 1e-3] {
+            let theta = euclid::Angle::radians(Angle::from_degrees(degrees).radians64());
+            let euclid = Transform3D::rotation(0., 0., 1., theta);
+            assert_eq!(rotate(degrees), euclid, "{degrees}");
+        }
+        assert!(rotation(0., 0., 1., f32::NAN).m11.is_nan());
+    }
 }
