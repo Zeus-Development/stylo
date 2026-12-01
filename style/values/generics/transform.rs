@@ -642,6 +642,7 @@ impl ToRadians for computed::angle::Angle {
         Ok(computed::angle::Angle::radians64(self))
     }
 
+    // VIPER-PATCH(exact-quarter-turns): the degrees `radians64` converts.
     #[inline]
     fn degrees32(&self) -> Result<f32, ()> {
         Ok(self.degrees())
