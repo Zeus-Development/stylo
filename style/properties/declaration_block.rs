@@ -2469,7 +2469,7 @@ mod overscroll_behavior_ungate_tests {
             "overscroll-behavior-inline",
         ];
         for name in longhands {
-            for value in ["auto", "contain", "none"] {
+            for value in ["auto", "contain", "none", "chain"] {
                 assert_eq!(declared(name, value).as_deref(), Some(value), "{name}");
             }
             assert_eq!(declared(name, "CONTAIN").as_deref(), Some("contain"), "{name}");
@@ -2484,6 +2484,7 @@ mod overscroll_behavior_ungate_tests {
             Some("contain none")
         );
         assert_eq!(declared(shorthand, "none none").as_deref(), Some("none"));
+        assert_eq!(declared(shorthand, "chain auto").as_deref(), Some("chain auto"));
         assert_eq!(declared(shorthand, "auto contain auto"), None);
         assert_eq!(
             overscroll_behavior_x::get_initial_value().to_css_string(),

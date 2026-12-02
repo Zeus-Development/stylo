@@ -1134,6 +1134,9 @@ pub enum OverscrollBehavior {
     Auto,
     Contain,
     None,
+    // VIPER-PATCH(overscroll-behavior-ungate): CSS Overscroll Behavior 1's
+    // `chain` keyword (section 2): it chains as `auto` does.
+    Chain,
 }
 
 #[allow(missing_docs)]
