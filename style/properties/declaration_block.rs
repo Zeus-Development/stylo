@@ -2574,15 +2574,15 @@ mod flow_start_end_tests {
                 let content = ContentDistribution::new(flow | flags);
                 assert_eq!(
                     ContentDistribution::from_resolved_value(content).primary(),
-                    flex | flags
+                    flow | flags
                 );
                 assert_eq!(
                     SelfAlignment::from_resolved_value(SelfAlignment(flow | flags)).0,
-                    flex | flags
+                    flow | flags
                 );
                 assert_eq!(
                     ItemPlacement::from_resolved_value(ItemPlacement(flow | flags)).0,
-                    flex | flags
+                    flow | flags
                 );
                 let computed = SelfAlignment(flex | flags);
                 assert_eq!(SelfAlignment::from_computed_value(&computed), computed);

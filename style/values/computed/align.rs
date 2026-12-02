@@ -66,14 +66,11 @@ impl crate::values::resolved::ToResolvedValue for ComputedJustifyItems {
         }
     }
 
+    // A declaration made from the resolved value keeps the canonical
+    // keyword (specified::align).
     #[inline]
     fn from_resolved_value(resolved: Self) -> Self {
-        use crate::values::resolved::ToResolvedValue;
-        let placement = specified::ItemPlacement::from_resolved_value(resolved.computed.0);
-        Self {
-            specified: resolved.specified,
-            computed: specified::JustifyItems(placement),
-        }
+        resolved
     }
 }
 

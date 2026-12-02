@@ -218,10 +218,11 @@ macro_rules! flow_alias_conversions {
                 $make($flags.to_flow_alias())
             }
 
+            // A declaration made from the resolved value (a computed
+            // shorthand's longhands) keeps the canonical keyword.
             #[inline]
             fn from_resolved_value(resolved: Self) -> Self {
-                let $value = &resolved;
-                $make($flags.to_flex_alias())
+                resolved
             }
         }
     };
