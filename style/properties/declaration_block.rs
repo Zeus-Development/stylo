@@ -2496,6 +2496,110 @@ mod overscroll_behavior_ungate_tests {
     }
 }
 
+// VIPER-PATCH(flow-start-end): the patch's fork tests.
+#[cfg(test)]
+mod flow_start_end_tests {
+    use super::servo_scrollbars_margin_trim_tests::declared;
+    use crate::values::computed::ToComputedValue;
+    use crate::values::resolved::ToResolvedValue;
+    use crate::values::specified::align::{AlignFlags, SelfAlignment};
+
+    const LONGHANDS: [&str; 6] = [
+        "align-content",
+        "justify-content",
+        "align-items",
+        "justify-items",
+        "align-self",
+        "justify-self",
+    ];
+
+    #[test]
+    fn flow_start_end_parse_and_keep_their_spelling() {
+        for name in LONGHANDS {
+            for value in [
+                "flow-start",
+                "flow-end",
+                "safe flow-start",
+                "unsafe flow-end",
+                "flex-start",
+                "safe flex-end",
+            ] {
+                assert_eq!(
+                    declared(name, value).as_deref(),
+                    Some(value),
+                    "{name}: {value}"
+                );
+            }
+            assert_eq!(
+                declared(name, "FLOW-START").as_deref(),
+                Some("flow-start"),
+                "{name}"
+            );
+            for value in [
+                "flow-start safe",
+                "flow",
+                "flow-start flow-end",
+                "legacy flow-start",
+            ] {
+                assert_eq!(declared(name, value), None, "{name}: {value}");
+            }
+        }
+        let place = [
+            ("place-content", "flow-start flow-end"),
+            ("place-items", "flow-end flow-start"),
+            ("place-self", "safe flow-start unsafe flex-end"),
+            ("place-content", "flex-start flex-end"),
+        ];
+        for (name, value) in place {
+            assert_eq!(
+                declared(name, value).as_deref(),
+                Some(value),
+                "{name}: {value}"
+            );
+        }
+    }
+
+    #[test]
+    fn flow_start_end_compute_as_flex_and_resolve_as_flow() {
+        let pairs = [
+            (AlignFlags::FLOW_START, AlignFlags::FLEX_START),
+            (AlignFlags::FLOW_END, AlignFlags::FLEX_END),
+        ];
+        for (flow, flex) in pairs {
+            for flags in [AlignFlags::empty(), AlignFlags::SAFE, AlignFlags::UNSAFE] {
+                assert_eq!((flow | flags).to_flex_alias(), flex | flags);
+                assert_eq!((flex | flags).to_flow_alias(), flow | flags);
+                assert_eq!(AlignFlags::from_resolved_value(flow | flags), flex | flags);
+                assert_eq!(
+                    AlignFlags::from_computed_value(&(flex | flags)),
+                    flex | flags
+                );
+            }
+        }
+        for other in [
+            AlignFlags::START,
+            AlignFlags::END,
+            AlignFlags::CENTER,
+            AlignFlags::LEGACY | AlignFlags::LEFT,
+            AlignFlags::NORMAL,
+        ] {
+            assert_eq!(other.to_flex_alias(), other);
+            assert_eq!(other.to_flow_alias(), other);
+        }
+    }
+
+    #[test]
+    fn flow_start_end_flip_as_their_aliases() {
+        let flip = |flags| SelfAlignment(flags).flip_position().0;
+        assert_eq!(flip(AlignFlags::FLOW_START), AlignFlags::FLOW_END);
+        assert_eq!(
+            flip(AlignFlags::FLOW_END | AlignFlags::SAFE),
+            AlignFlags::FLOW_START | AlignFlags::SAFE
+        );
+        assert_eq!(flip(AlignFlags::FLEX_START), AlignFlags::FLEX_END);
+    }
+}
+
 // VIPER-PATCH(position-visibility-anchor-keywords): the patch's fork test.
 #[cfg(test)]
 mod position_visibility_anchor_keywords_tests {

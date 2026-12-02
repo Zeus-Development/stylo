@@ -13,20 +13,11 @@ use std::fmt::{self, Write};
 use style_traits::{CssWriter, KeywordsCollectFn, ParseError, SpecifiedValueInfo, ToCss};
 
 /// Constants shared by multiple CSS Box Alignment properties
-#[derive(
-    Clone,
-    Copy,
-    Debug,
-    Deserialize,
-    Eq,
-    MallocSizeOf,
-    PartialEq,
-    Serialize,
-    ToComputedValue,
-    ToResolvedValue,
-    ToShmem,
-)]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, MallocSizeOf, PartialEq, Serialize, ToShmem)]
 #[repr(C)]
+// VIPER-PATCH(flow-start-end): `ToComputedValue` and `ToResolvedValue` are
+// written below, not derived, so `flow-start`/`flow-end` compute to their
+// aliases and resolve back.
 pub struct AlignFlags(u8);
 bitflags! {
     impl AlignFlags: u8 {
@@ -67,6 +58,14 @@ bitflags! {
         const SPACE_EVENLY = 16;
         /// `anchor-center`
         const ANCHOR_CENTER = 17;
+        // VIPER-PATCH(flow-start-end): CSS Box Alignment's `flow-start` and
+        // `flow-end`, value aliases of `flex-start` and `flex-end` (CSSWG
+        // resolution of 2026-08-05 on w3c/csswg-drafts#14052); upstream lacks
+        // them. A specified value keeps the written keyword.
+        /// 'flow-start'
+        const FLOW_START = 18;
+        /// 'flow-end'
+        const FLOW_END = 19;
 
         // Additional flags stored in the upper bits:
         /// 'legacy' (mutually exclusive w. SAFE & UNSAFE)
@@ -143,8 +142,71 @@ impl ToCss for AlignFlags {
             AlignFlags::SPACE_AROUND => "space-around",
             AlignFlags::SPACE_EVENLY => "space-evenly",
             AlignFlags::ANCHOR_CENTER => "anchor-center",
+            // VIPER-PATCH(flow-start-end): the alias keywords' names.
+            AlignFlags::FLOW_START => "flow-start",
+            AlignFlags::FLOW_END => "flow-end",
             _ => unreachable!(),
         })
+    }
+}
+
+// VIPER-PATCH(flow-start-end): the same resolution makes `flow-start` and
+// `flow-end` the canonical values, so a computed `flex-start`/`flex-end`
+// serializes as `flow-start`/`flow-end`, as upstream WPT's
+// css/css-align/parsing/*-computed.html pages and
+// flow-start-and-end-serialization.html assert. A computed value holds only
+// the `flex-*` form, so every reader of computed values (layout included) is
+// unchanged; the resolved value, which serializes the computed style, is the
+// `flow-*` form. The flag bits are kept.
+impl AlignFlags {
+    /// The computed form: `flow-start`/`flow-end` as their `flex-*` aliases.
+    #[inline]
+    pub fn to_flex_alias(self) -> Self {
+        match self.value() {
+            AlignFlags::FLOW_START => self.with_value(AlignFlags::FLEX_START),
+            AlignFlags::FLOW_END => self.with_value(AlignFlags::FLEX_END),
+            _ => self,
+        }
+    }
+
+    /// The canonical form: `flex-start`/`flex-end` as `flow-start`/`flow-end`.
+    #[inline]
+    pub fn to_flow_alias(self) -> Self {
+        match self.value() {
+            AlignFlags::FLEX_START => self.with_value(AlignFlags::FLOW_START),
+            AlignFlags::FLEX_END => self.with_value(AlignFlags::FLOW_END),
+            _ => self,
+        }
+    }
+}
+
+// VIPER-PATCH(flow-start-end): computing drops the `flow-*` spelling.
+impl crate::values::computed::ToComputedValue for AlignFlags {
+    type ComputedValue = Self;
+
+    #[inline]
+    fn to_computed_value(&self, _: &crate::values::computed::Context) -> Self {
+        self.to_flex_alias()
+    }
+
+    #[inline]
+    fn from_computed_value(computed: &Self) -> Self {
+        *computed
+    }
+}
+
+// VIPER-PATCH(flow-start-end): resolving gives the canonical `flow-*` form.
+impl crate::values::resolved::ToResolvedValue for AlignFlags {
+    type ResolvedValue = Self;
+
+    #[inline]
+    fn to_resolved_value(self, _: &crate::values::resolved::Context) -> Self {
+        self.to_flow_alias()
+    }
+
+    #[inline]
+    fn from_resolved_value(resolved: Self) -> Self {
+        resolved.to_flex_alias()
     }
 }
 
@@ -262,6 +324,9 @@ impl ContentDistribution {
             "end" => AlignFlags::END,
             "flex-start" => AlignFlags::FLEX_START,
             "flex-end" => AlignFlags::FLEX_END,
+            // VIPER-PATCH(flow-start-end): `<content-position>`'s aliases.
+            "flow-start" => AlignFlags::FLOW_START,
+            "flow-end" => AlignFlags::FLOW_END,
             "center" => AlignFlags::CENTER,
             "left" if axis == AxisDirection::Inline => AlignFlags::LEFT,
             "right" if axis == AxisDirection::Inline => AlignFlags::RIGHT,
@@ -279,7 +344,16 @@ impl SpecifiedValueInfo for ContentDistribution {
         list_baseline_keywords(f); // block-axis only
         list_content_distribution_keywords(f);
         list_overflow_position_keywords(f);
-        f(&["start", "end", "flex-start", "flex-end", "center"]);
+        // VIPER-PATCH(flow-start-end): listed with the other positions.
+        f(&[
+            "start",
+            "end",
+            "flex-start",
+            "flex-end",
+            "flow-start",
+            "flow-end",
+            "center",
+        ]);
         f(&["left", "right"]); // inline-axis only
     }
 }
@@ -376,6 +450,9 @@ impl SelfAlignment {
             AlignFlags::END => AlignFlags::START,
             AlignFlags::FLEX_START => AlignFlags::FLEX_END,
             AlignFlags::FLEX_END => AlignFlags::FLEX_START,
+            // VIPER-PATCH(flow-start-end): an alias flips as its `flex-*`.
+            AlignFlags::FLOW_START => AlignFlags::FLOW_END,
+            AlignFlags::FLOW_END => AlignFlags::FLOW_START,
             AlignFlags::LEFT => AlignFlags::RIGHT,
             AlignFlags::RIGHT => AlignFlags::LEFT,
             AlignFlags::SELF_START => AlignFlags::SELF_END,
@@ -642,6 +719,9 @@ fn parse_self_position(
         "end" => AlignFlags::END,
         "flex-start" => AlignFlags::FLEX_START,
         "flex-end" => AlignFlags::FLEX_END,
+        // VIPER-PATCH(flow-start-end): `<self-position>`'s aliases.
+        "flow-start" => AlignFlags::FLOW_START,
+        "flow-end" => AlignFlags::FLOW_END,
         "center" => AlignFlags::CENTER,
         "self-start" => AlignFlags::SELF_START,
         "self-end" => AlignFlags::SELF_END,
@@ -662,6 +742,9 @@ fn list_self_position_keywords(f: KeywordsCollectFn, axis: AxisDirection) {
         "end",
         "flex-start",
         "flex-end",
+        // VIPER-PATCH(flow-start-end): listed with the other positions.
+        "flow-start",
+        "flow-end",
         "center",
         "self-start",
         "self-end",
