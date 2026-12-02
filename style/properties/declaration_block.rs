@@ -2502,7 +2502,9 @@ mod flow_start_end_tests {
     use super::servo_scrollbars_margin_trim_tests::declared;
     use crate::values::computed::ToComputedValue;
     use crate::values::resolved::ToResolvedValue;
-    use crate::values::specified::align::{AlignFlags, SelfAlignment};
+    use crate::values::specified::align::{
+        AlignFlags, ContentDistribution, ItemPlacement, SelfAlignment,
+    };
 
     const LONGHANDS: [&str; 6] = [
         "align-content",
@@ -2569,11 +2571,21 @@ mod flow_start_end_tests {
             for flags in [AlignFlags::empty(), AlignFlags::SAFE, AlignFlags::UNSAFE] {
                 assert_eq!((flow | flags).to_flex_alias(), flex | flags);
                 assert_eq!((flex | flags).to_flow_alias(), flow | flags);
-                assert_eq!(AlignFlags::from_resolved_value(flow | flags), flex | flags);
+                let content = ContentDistribution::new(flow | flags);
                 assert_eq!(
-                    AlignFlags::from_computed_value(&(flex | flags)),
+                    ContentDistribution::from_resolved_value(content).primary(),
                     flex | flags
                 );
+                assert_eq!(
+                    SelfAlignment::from_resolved_value(SelfAlignment(flow | flags)).0,
+                    flex | flags
+                );
+                assert_eq!(
+                    ItemPlacement::from_resolved_value(ItemPlacement(flow | flags)).0,
+                    flex | flags
+                );
+                let computed = SelfAlignment(flex | flags);
+                assert_eq!(SelfAlignment::from_computed_value(&computed), computed);
             }
         }
         for other in [

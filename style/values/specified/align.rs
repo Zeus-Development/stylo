@@ -13,11 +13,20 @@ use std::fmt::{self, Write};
 use style_traits::{CssWriter, KeywordsCollectFn, ParseError, SpecifiedValueInfo, ToCss};
 
 /// Constants shared by multiple CSS Box Alignment properties
-#[derive(Clone, Copy, Debug, Deserialize, Eq, MallocSizeOf, PartialEq, Serialize, ToShmem)]
+#[derive(
+    Clone,
+    Copy,
+    Debug,
+    Deserialize,
+    Eq,
+    MallocSizeOf,
+    PartialEq,
+    Serialize,
+    ToComputedValue,
+    ToResolvedValue,
+    ToShmem,
+)]
 #[repr(C)]
-// VIPER-PATCH(flow-start-end): `ToComputedValue` and `ToResolvedValue` are
-// written below, not derived, so `flow-start`/`flow-end` compute to their
-// aliases and resolve back.
 pub struct AlignFlags(u8);
 bitflags! {
     impl AlignFlags: u8 {
@@ -180,34 +189,42 @@ impl AlignFlags {
     }
 }
 
-// VIPER-PATCH(flow-start-end): computing drops the `flow-*` spelling.
-impl crate::values::computed::ToComputedValue for AlignFlags {
-    type ComputedValue = Self;
+// VIPER-PATCH(flow-start-end): the conversions of a value that holds one
+// `AlignFlags`, written by hand because the derives of a non-generic type
+// clone it: computing drops the `flow-*` spelling, resolving gives it back.
+macro_rules! flow_alias_conversions {
+    ($ty:ident, |$value:ident| $flags:expr, $make:expr) => {
+        impl crate::values::computed::ToComputedValue for $ty {
+            type ComputedValue = Self;
 
-    #[inline]
-    fn to_computed_value(&self, _: &crate::values::computed::Context) -> Self {
-        self.to_flex_alias()
-    }
+            #[inline]
+            fn to_computed_value(&self, _: &crate::values::computed::Context) -> Self {
+                let $value = self;
+                $make($flags.to_flex_alias())
+            }
 
-    #[inline]
-    fn from_computed_value(computed: &Self) -> Self {
-        *computed
-    }
-}
+            #[inline]
+            fn from_computed_value(computed: &Self) -> Self {
+                *computed
+            }
+        }
 
-// VIPER-PATCH(flow-start-end): resolving gives the canonical `flow-*` form.
-impl crate::values::resolved::ToResolvedValue for AlignFlags {
-    type ResolvedValue = Self;
+        impl crate::values::resolved::ToResolvedValue for $ty {
+            type ResolvedValue = Self;
 
-    #[inline]
-    fn to_resolved_value(self, _: &crate::values::resolved::Context) -> Self {
-        self.to_flow_alias()
-    }
+            #[inline]
+            fn to_resolved_value(self, _: &crate::values::resolved::Context) -> Self {
+                let $value = &self;
+                $make($flags.to_flow_alias())
+            }
 
-    #[inline]
-    fn from_resolved_value(resolved: Self) -> Self {
-        resolved.to_flex_alias()
-    }
+            #[inline]
+            fn from_resolved_value(resolved: Self) -> Self {
+                let $value = &resolved;
+                $make($flags.to_flex_alias())
+            }
+        }
+    };
 }
 
 /// An axis direction, either inline (for the `justify` properties) or block,
@@ -233,19 +250,21 @@ pub enum AxisDirection {
     MallocSizeOf,
     PartialEq,
     Serialize,
-    ToComputedValue,
     ToCss,
-    ToResolvedValue,
     ToShmem,
     ToTyped,
 )]
 #[repr(C)]
+// VIPER-PATCH(flow-start-end): its conversions are `flow_alias_conversions!`'s.
 #[typed(todo_derive_fields)]
 pub struct ContentDistribution {
     primary: AlignFlags,
     // FIXME(https://github.com/w3c/csswg-drafts/issues/1002): This will need to
     // accept fallback alignment, eventually.
 }
+
+// VIPER-PATCH(flow-start-end): `align-content` and `justify-content`.
+flow_alias_conversions!(ContentDistribution, |value| value.primary, ContentDistribution::new);
 
 impl ContentDistribution {
     /// The initial value 'normal'
@@ -372,15 +391,17 @@ impl SpecifiedValueInfo for ContentDistribution {
     MallocSizeOf,
     PartialEq,
     Serialize,
-    ToComputedValue,
     ToCss,
-    ToResolvedValue,
     ToShmem,
     ToTyped,
 )]
 #[repr(C)]
+// VIPER-PATCH(flow-start-end): its conversions are `flow_alias_conversions!`'s.
 #[typed(todo_derive_fields)]
 pub struct SelfAlignment(pub AlignFlags);
+
+// VIPER-PATCH(flow-start-end): `align-self` and `justify-self`.
+flow_alias_conversions!(SelfAlignment, |value| value.0, SelfAlignment);
 
 impl SelfAlignment {
     /// The initial value 'auto'
@@ -505,15 +526,18 @@ impl SpecifiedValueInfo for SelfAlignment {
     MallocSizeOf,
     PartialEq,
     Serialize,
-    ToComputedValue,
     ToCss,
-    ToResolvedValue,
     ToShmem,
     ToTyped,
 )]
 #[repr(C)]
+// VIPER-PATCH(flow-start-end): its conversions are `flow_alias_conversions!`'s.
 #[typed(todo_derive_fields)]
 pub struct ItemPlacement(pub AlignFlags);
+
+// VIPER-PATCH(flow-start-end): `align-items` (`justify-items` computes in
+// computed::align).
+flow_alias_conversions!(ItemPlacement, |value| value.0, ItemPlacement);
 
 impl ItemPlacement {
     /// The value 'normal'

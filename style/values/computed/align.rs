@@ -33,9 +33,10 @@ pub use super::specified::{ContentDistribution, ItemPlacement, SelfAlignment};
 /// sucks :(.
 ///
 /// See the discussion in https://bugzil.la/1384542.
-#[derive(Clone, Copy, Debug, Eq, MallocSizeOf, PartialEq, ToCss, ToResolvedValue, ToTyped)]
+#[derive(Clone, Copy, Debug, Eq, MallocSizeOf, PartialEq, ToCss, ToTyped)]
 #[repr(C)]
 #[typed(todo_derive_fields)]
+// VIPER-PATCH(flow-start-end): `ToResolvedValue` is written below.
 pub struct ComputedJustifyItems {
     /// The specified value for the property. Can contain the bare `legacy`
     /// keyword.
@@ -48,6 +49,33 @@ pub struct ComputedJustifyItems {
 }
 
 pub use self::ComputedJustifyItems as JustifyItems;
+
+// VIPER-PATCH(flow-start-end): the computed value resolves to its canonical
+// `flow-start`/`flow-end` form (specified::align), which the derive of this
+// non-generic type would skip.
+impl crate::values::resolved::ToResolvedValue for ComputedJustifyItems {
+    type ResolvedValue = Self;
+
+    #[inline]
+    fn to_resolved_value(self, context: &crate::values::resolved::Context) -> Self {
+        use crate::values::resolved::ToResolvedValue;
+        let placement = (self.computed.0).to_resolved_value(context);
+        Self {
+            specified: self.specified,
+            computed: specified::JustifyItems(placement),
+        }
+    }
+
+    #[inline]
+    fn from_resolved_value(resolved: Self) -> Self {
+        use crate::values::resolved::ToResolvedValue;
+        let placement = specified::ItemPlacement::from_resolved_value(resolved.computed.0);
+        Self {
+            specified: resolved.specified,
+            computed: specified::JustifyItems(placement),
+        }
+    }
+}
 
 impl JustifyItems {
     /// Returns the `legacy` value.
