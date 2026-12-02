@@ -2484,7 +2484,10 @@ mod overscroll_behavior_ungate_tests {
             Some("contain none")
         );
         assert_eq!(declared(shorthand, "none none").as_deref(), Some("none"));
-        assert_eq!(declared(shorthand, "chain auto").as_deref(), Some("chain auto"));
+        assert_eq!(
+            declared(shorthand, "chain auto").as_deref(),
+            Some("chain auto")
+        );
         assert_eq!(declared(shorthand, "auto contain auto"), None);
         assert_eq!(
             overscroll_behavior_x::get_initial_value().to_css_string(),
