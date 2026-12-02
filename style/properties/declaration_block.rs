@@ -2453,6 +2453,45 @@ mod servo_appearance_tests {
     }
 }
 
+// VIPER-PATCH(overscroll-behavior-ungate): the patch's fork test.
+#[cfg(test)]
+mod overscroll_behavior_ungate_tests {
+    use super::servo_scrollbars_margin_trim_tests::declared;
+    use crate::properties::longhands::overscroll_behavior_x;
+    use style_traits::ToCss;
+
+    #[test]
+    fn overscroll_behavior_parses_in_servo_builds() {
+        let longhands = [
+            "overscroll-behavior-x",
+            "overscroll-behavior-y",
+            "overscroll-behavior-block",
+            "overscroll-behavior-inline",
+        ];
+        for name in longhands {
+            for value in ["auto", "contain", "none"] {
+                assert_eq!(declared(name, value).as_deref(), Some(value), "{name}");
+            }
+            assert_eq!(declared(name, "CONTAIN").as_deref(), Some("contain"), "{name}");
+            for value in ["scroll", "contain none", "10px"] {
+                assert_eq!(declared(name, value), None, "{name}: {value}");
+            }
+        }
+        let shorthand = "overscroll-behavior";
+        assert_eq!(declared(shorthand, "contain").as_deref(), Some("contain"));
+        assert_eq!(
+            declared(shorthand, "contain none").as_deref(),
+            Some("contain none")
+        );
+        assert_eq!(declared(shorthand, "none none").as_deref(), Some("none"));
+        assert_eq!(declared(shorthand, "auto contain auto"), None);
+        assert_eq!(
+            overscroll_behavior_x::get_initial_value().to_css_string(),
+            "auto"
+        );
+    }
+}
+
 // VIPER-PATCH(position-visibility-anchor-keywords): the patch's fork test.
 #[cfg(test)]
 mod position_visibility_anchor_keywords_tests {

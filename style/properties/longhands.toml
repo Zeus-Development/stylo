@@ -1676,7 +1676,10 @@ affects = "layout"
 type = "OverscrollBehavior"
 initial = "computed::OverscrollBehavior::Auto"
 struct = "box"
-servo_pref = "layout.unimplemented"
+# VIPER-PATCH(overscroll-behavior-ungate): parsed and computed in servo builds,
+# a standard longhand (CSS Overscroll Behavior 1 section 2) that upstream gates
+# behind the servo preference `layout.unimplemented` with 51 others; only this
+# family is ungated.
 logical_group = "overscroll-behavior"
 logical = true
 spec = "https://wicg.github.io/overscroll-behavior/#overscroll-behavior-properties"
@@ -1687,7 +1690,10 @@ affects = "paint"
 type = "OverscrollBehavior"
 initial = "computed::OverscrollBehavior::Auto"
 struct = "box"
-servo_pref = "layout.unimplemented"
+# VIPER-PATCH(overscroll-behavior-ungate): parsed and computed in servo builds,
+# a standard longhand (CSS Overscroll Behavior 1 section 2) that upstream gates
+# behind the servo preference `layout.unimplemented` with 51 others; only this
+# family is ungated.
 logical_group = "overscroll-behavior"
 logical = true
 spec = "https://wicg.github.io/overscroll-behavior/#overscroll-behavior-properties"
@@ -1698,7 +1704,10 @@ affects = "paint"
 type = "OverscrollBehavior"
 initial = "computed::OverscrollBehavior::Auto"
 struct = "box"
-servo_pref = "layout.unimplemented"
+# VIPER-PATCH(overscroll-behavior-ungate): parsed and computed in servo builds,
+# a standard longhand (CSS Overscroll Behavior 1 section 2) that upstream gates
+# behind the servo preference `layout.unimplemented` with 51 others; only this
+# family is ungated.
 logical_group = "overscroll-behavior"
 spec = "https://wicg.github.io/overscroll-behavior/#overscroll-behavior-properties"
 animation_type = "discrete"
@@ -1708,7 +1717,10 @@ affects = "paint"
 type = "OverscrollBehavior"
 initial = "computed::OverscrollBehavior::Auto"
 struct = "box"
-servo_pref = "layout.unimplemented"
+# VIPER-PATCH(overscroll-behavior-ungate): parsed and computed in servo builds,
+# a standard longhand (CSS Overscroll Behavior 1 section 2) that upstream gates
+# behind the servo preference `layout.unimplemented` with 51 others; only this
+# family is ungated.
 logical_group = "overscroll-behavior"
 spec = "https://wicg.github.io/overscroll-behavior/#overscroll-behavior-properties"
 animation_type = "discrete"

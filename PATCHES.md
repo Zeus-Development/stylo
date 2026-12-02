@@ -201,6 +201,7 @@ apart from the packaging files.
 | `light-dark-images` | `stylo_static_prefs`: `preferences.toml`, `src/lib.rs` (its test) | Standard: CSS Color 5's `light-dark()` takes two images wherever an image is expected and computes to the one the element's used color scheme picks, `none` computing to `image(transparent)`; upstream parses and computes that form behind `layout.css.light-dark.images.enabled`, off in servo builds, so a declaration holding it was dropped. The preference is on; the parse and the computed value are upstream's, unchanged | `viper-style::cascade light_dark_images::light_dark_images_compute_by_color_scheme` | Candidate; draft to the owner first | Viper STYLE-LIGHT-DARK-IMAGES-1 | 5 / 2 |
 | `servo-pointer-events-svg-values` | `stylo`: `values/specified/ui.rs`, `properties/declaration_block.rs` (its test) | Standard: SVG 2 section 15.6 gives `pointer-events` the values `visiblePainted`, `visibleFill`, `visibleStroke`, `visible`, `painted`, `fill`, `stroke`, `all` and `bounding-box` beside `auto` and `none`; upstream built the first eight in its other build only and `bounding-box` in no build, so a servo build dropped a declaration of any of them and the element kept the inherited value. The eight build in servo builds too and `bounding-box` is added there (the other build keeps upstream's set); each parses case-insensitively and serializes in lowercase, as the derived parser and serializer give | `viper-style::cascade pointer_events::pointer_events_svg_values_compute_and_inherit` | Candidate; draft to the owner first | Viper STYLE-POINTER-EVENTS-SVG-1 | 6 / 35 |
 | `exact-quarter-turns` | `stylo`: `values/generics/transform.rs` | Correctness: CSS Transforms 1 section 9 maps `rotate()`, `rotateX()`, `rotateY()`, `rotateZ()` and `rotate3d()` to the rotation matrix of the angle's sine and cosine; upstream took them from `sin` and `cos` of the angle in radians, so a whole multiple of a quarter turn left residue such as 6.1e-17 where the matrix holds 0, and rotations that add up to whole turns did not compose to the identity. An angle that is a whole multiple of 90 degrees, in any unit after its conversion to degrees, now takes the exact sine and cosine (0 and ±1) in euclid's own formula; every other angle takes upstream's path unchanged | `viper-style::cascade quarter_turns::quarter_turns_give_exact_matrices` | Candidate; draft to the owner first | Viper STYLO-EXACT-QUARTER-TURNS-1 | 63 / 58 |
+| `overscroll-behavior-ungate` | `stylo`: `properties/longhands.toml`, `properties/shorthands.toml`, `properties/declaration_block.rs` (its tests) | Standard: CSS Overscroll Behavior 1's `overscroll-behavior-x`, `-y`, `-block` and `-inline` and their shorthand `overscroll-behavior` (section 2) sat behind upstream's `layout.unimplemented` preference, which servo builds never set, so an author's `overscroll-behavior: contain` was dropped and no embedder could stop a scroll chain by it; the gate goes for this family alone (the preference still gates 51 other properties, each to be ungated with its implementation), and they parse and compute in servo builds with upstream's values | `viper-style::cascade fork_patches::overscroll_behavior_ungate` | Candidate; draft to the owner first | Viper STYLO-OVERSCROLL-UNGATE-1 | 23 / 39 |
 "Lines" counts added lines in the patched file, comments included, above
 and inside the test module. The `miri` proof is Viper's gate step `miri`, which runs
 `viper-style`'s API tests (selectors over Viper's DOM, through these thin
@@ -3272,6 +3273,37 @@ Problem, change, every spot, the Miri commands and the before/after results:
   and four of them composing to the identity. WPT's
   `svg/types/scripted/SVGGraphicsElement.getScreenCTM.html` ("friendly
   rotations that add up to 360deg") passes with it.
+- **Commands.** `cargo test -p stylo --features servo --lib`.
+- **Upstream.** Generic, so a candidate; a draft goes to the Viper owner
+  first.
+
+## Patch `overscroll-behavior-ungate`
+
+- **Problem.** CSS Overscroll Behavior 1 section 2 defines
+  `overscroll-behavior-x`, `-y`, `-block` and `-inline` (`auto`,
+  `contain`, `none`) and their shorthand `overscroll-behavior` for every
+  user agent. Upstream builds them in servo builds but behind its
+  `layout.unimplemented` preference, which servo builds never set, so a
+  servo build's parser dropped every declaration of them: a page's
+  `overscroll-behavior: contain` on a modal could not stop a wheel or a
+  key from scrolling the page behind it. Setting the preference instead
+  would also enable 51 other properties it gates, with nothing behind
+  them.
+- **Change.** The `servo_pref` line of each of the four longhands and of
+  the shorthand goes; nothing else changes. The values parse and compute
+  as upstream's.
+- **Spots.** `style/properties/longhands.toml` and
+  `style/properties/shorthands.toml` (the entries, with the reason in
+  full) and `style/properties/declaration_block.rs` (the test module).
+- **Fork tests.** `overscroll_behavior_parses_in_servo_builds`: each
+  longhand parses its three keywords, case-insensitively, and refuses
+  others; the shorthand takes one or two values and serializes two equal
+  ones as one; the initial value is `auto`.
+- **Viper proof.** `fork_patches::overscroll_behavior_ungate`: the
+  longhands and the shorthand compute, the logical ones map to x and y by
+  the writing mode, they are not inherited, `getComputedStyle` lists the
+  four longhands, and a sample of the properties the preference still
+  gates stays dropped.
 - **Commands.** `cargo test -p stylo --features servo --lib`.
 - **Upstream.** Generic, so a candidate; a draft goes to the Viper owner
   first.

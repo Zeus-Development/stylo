@@ -203,7 +203,8 @@ spec="https://drafts.csswg.org/css-overflow/#propdef-overflow"
 kind = "two_properties"
 
 [overscroll-behavior]
-servo_pref = "layout.unimplemented"
+# VIPER-PATCH(overscroll-behavior-ungate): parsed in servo builds, the shorthand
+# of the longhands this patch ungates (CSS Overscroll Behavior 1 section 2).
 sub_properties = ["overscroll-behavior-x", "overscroll-behavior-y"]
 spec = "https://wicg.github.io/overscroll-behavior/#overscroll-behavior-properties"
 kind = "two_properties"
