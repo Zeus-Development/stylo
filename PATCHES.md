@@ -202,7 +202,7 @@ apart from the packaging files.
 | `servo-pointer-events-svg-values` | `stylo`: `values/specified/ui.rs`, `properties/declaration_block.rs` (its test) | Standard: SVG 2 section 15.6 gives `pointer-events` the values `visiblePainted`, `visibleFill`, `visibleStroke`, `visible`, `painted`, `fill`, `stroke`, `all` and `bounding-box` beside `auto` and `none`; upstream built the first eight in its other build only and `bounding-box` in no build, so a servo build dropped a declaration of any of them and the element kept the inherited value. The eight build in servo builds too and `bounding-box` is added there (the other build keeps upstream's set); each parses case-insensitively and serializes in lowercase, as the derived parser and serializer give | `viper-style::cascade pointer_events::pointer_events_svg_values_compute_and_inherit` | Candidate; draft to the owner first | Viper STYLE-POINTER-EVENTS-SVG-1 | 6 / 35 |
 | `exact-quarter-turns` | `stylo`: `values/generics/transform.rs` | Correctness: CSS Transforms 1 section 9 maps `rotate()`, `rotateX()`, `rotateY()`, `rotateZ()` and `rotate3d()` to the rotation matrix of the angle's sine and cosine; upstream took them from `sin` and `cos` of the angle in radians, so a whole multiple of a quarter turn left residue such as 6.1e-17 where the matrix holds 0, and rotations that add up to whole turns did not compose to the identity. An angle that is a whole multiple of 90 degrees, in any unit after its conversion to degrees, now takes the exact sine and cosine (0 and ±1) in euclid's own formula; every other angle takes upstream's path unchanged | `viper-style::cascade quarter_turns::quarter_turns_give_exact_matrices` | Candidate; draft to the owner first | Viper STYLO-EXACT-QUARTER-TURNS-1 | 63 / 58 |
 | `overscroll-behavior-ungate` | `stylo`: `properties/longhands.toml`, `properties/shorthands.toml`, `values/specified/box.rs`, `properties/declaration_block.rs` (its tests) | Standard: CSS Overscroll Behavior 1's `overscroll-behavior-x`, `-y`, `-block` and `-inline` and their shorthand `overscroll-behavior` (section 2) sat behind upstream's `layout.unimplemented` preference, which servo builds never set, so an author's `overscroll-behavior: contain` was dropped and no embedder could stop a scroll chain by it; the gate goes for this family alone (the preference still gates 51 other properties, each to be ungated with its implementation), and they parse and compute in servo builds with upstream's values and the specification's `chain` keyword, which upstream lacked | `viper-style::cascade fork_patches::overscroll_behavior_ungate` | Candidate; draft to the owner first | Viper STYLO-OVERSCROLL-UNGATE-1 | 26 / 44 |
-| `flow-start-end` | `stylo`: `values/specified/align.rs`, `values/computed/align.rs`, `properties/declaration_block.rs` (its tests) | Standard: CSS Box Alignment's `flow-start` and `flow-end`, value aliases of `flex-start` and `flex-end` and the canonical form of both (CSSWG resolution of 2026-08-05 on w3c/csswg-drafts#14052), which upstream lacks: they parse wherever `flex-start`/`flex-end` do, a specified value keeps the written keyword, a computed value holds only the `flex-*` form, so layout and every other reader of computed values are unchanged, and the resolved value that serializes the computed style is the `flow-*` form, as upstream WPT's css/css-align/parsing pages assert | `viper-style::cascade flow_start_end::flow_start_end_compute_in_their_canonical_form` | Candidate; draft to the owner first | Viper CSS-FLOW-START-END-1 | 100 / 104 |
+| `flow-start-end` | `stylo`: `values/specified/align.rs`, `values/computed/align.rs`, `properties/declaration_block.rs` (its tests) | Standard: CSS Box Alignment's `flow-start` and `flow-end`, value aliases of `flex-start` and `flex-end` and the canonical form of both (CSSWG resolution of 2026-08-05 on w3c/csswg-drafts#14052), which upstream lacks: they parse wherever `flex-start`/`flex-end` do, a specified value keeps the written keyword, a computed value holds only the `flex-*` form, so layout and every other reader of computed values are unchanged, and the resolved value that serializes the computed style is the `flow-*` form, as upstream WPT's css/css-align/parsing pages assert | `viper-style::cascade flow_start_end::flow_start_end_compute_in_their_canonical_form` | Candidate; draft to the owner first | Viper CSS-FLOW-START-END-1 | 151 / 116 |
 "Lines" counts added lines in the patched file, comments included, above
 and inside the test module. The `miri` proof is Viper's gate step `miri`, which runs
 `viper-style`'s API tests (selectors over Viper's DOM, through these thin
@@ -3327,14 +3327,18 @@ Problem, change, every spot, the Miri commands and the before/after results:
 - **Change.** `AlignFlags` gains `FLOW_START` (18) and `FLOW_END` (19),
   written as `flow-start`/`flow-end`, parsed where `flex-start`/`flex-end`
   are (`<content-position>` and `<self-position>`), listed with them for
-  `CSS.supports` and flipped as their aliases. Its `ToComputedValue` and
-  `ToResolvedValue` are written by hand instead of derived: computing maps
+  `CSS.supports` and flipped as their aliases. The value types the six
+  properties hold, `ContentDistribution`, `SelfAlignment` and
+  `ItemPlacement`, take hand-written `ToComputedValue` and
+  `ToResolvedValue` (`flow_alias_conversions!`), since the derives of a
+  non-generic type clone it without converting its fields: computing maps
   `flow-*` to `flex-*` (`to_flex_alias`), so a computed value holds only
   the `flex-*` form and layout and the other readers of computed values
   see no new value, and resolving maps `flex-*` to `flow-*`
   (`to_flow_alias`), so the computed style serializes in the canonical
   form; the `safe`/`unsafe`/`legacy` bits are kept. `justify-items`'
-  computed value, which copies its specified value, takes the same map.
+  computed value, which copies its specified value, takes the same map,
+  and `ComputedJustifyItems` a hand-written `ToResolvedValue`.
   Grid-lanes and `grid-auto-flow` reversals don't exist in servo builds,
   so the aliases are exact.
 - **Spots.** `style/values/specified/align.rs` (the values, their names,
@@ -3345,7 +3349,7 @@ Problem, change, every spot, the Miri commands and the before/after results:
   longhands' values with and without `safe`/`unsafe`, case-insensitively,
   the refused forms, the three shorthands), `flow_start_end_compute_as_flex_and_resolve_as_flow`
   (the two maps with each flag bit, the other values unchanged, the
-  context-free halves of both conversions) and
+  context-free halves of the value types' conversions) and
   `flow_start_end_flip_as_their_aliases`.
 - **Viper proof.** `flow_start_end::flow_start_end_compute_in_their_canonical_form`
   (each longhand's computed value of every alias spelling), with

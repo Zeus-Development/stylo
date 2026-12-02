@@ -242,17 +242,7 @@ pub enum AxisDirection {
 /// <https://drafts.csswg.org/css-align/#content-distribution>
 /// <https://drafts.csswg.org/css-align/#propdef-align-content>
 #[derive(
-    Clone,
-    Copy,
-    Debug,
-    Deserialize,
-    Eq,
-    MallocSizeOf,
-    PartialEq,
-    Serialize,
-    ToCss,
-    ToShmem,
-    ToTyped,
+    Clone, Copy, Debug, Deserialize, Eq, MallocSizeOf, PartialEq, Serialize, ToCss, ToShmem, ToTyped,
 )]
 #[repr(C)]
 // VIPER-PATCH(flow-start-end): its conversions are `flow_alias_conversions!`'s.
@@ -264,7 +254,11 @@ pub struct ContentDistribution {
 }
 
 // VIPER-PATCH(flow-start-end): `align-content` and `justify-content`.
-flow_alias_conversions!(ContentDistribution, |value| value.primary, ContentDistribution::new);
+flow_alias_conversions!(
+    ContentDistribution,
+    |value| value.primary,
+    ContentDistribution::new
+);
 
 impl ContentDistribution {
     /// The initial value 'normal'
