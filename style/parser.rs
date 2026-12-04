@@ -310,7 +310,7 @@ pub fn closed_source_text(text: &str) -> String {
 
 /// The characters that close what `input` leaves open at its end, innermost
 /// first, pushed onto `missing`.
-fn push_missing_closers<'i>(input: &mut Parser<'i, '_>, missing: &mut String) {
+fn push_missing_closers(input: &mut Parser, missing: &mut String) {
     loop {
         let start = input.position();
         let Ok(token) = input.next_including_whitespace_and_comments() else {
@@ -358,7 +358,7 @@ fn push_missing_closers<'i>(input: &mut Parser<'i, '_>, missing: &mut String) {
             _ => continue,
         };
         let mut inner_end = None;
-        let _ = input.parse_nested_block(|input| -> Result<(), ParseError<'i>> {
+        let _ = input.parse_nested_block(|input| -> Result<(), ParseError> {
             push_missing_closers(input, missing);
             inner_end = Some(input.position());
             Ok(())
