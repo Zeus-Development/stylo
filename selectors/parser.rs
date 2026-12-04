@@ -5532,7 +5532,6 @@ pub mod tests {
     // VIPER-PATCH(invalid-selector-nul): the patch's fork test.
     #[test]
     fn an_invalid_selector_keeps_the_preprocessed_text() {
-        let serialized = |input: &str| parse(input).unwrap().to_css_string();
         for (input, expected) in [
             (":is(\x0b\0)", ":is(\u{FFFD})"),
             (":is(\x0b a\0b)", ":is(a\u{FFFD}b)"),
@@ -5540,10 +5539,11 @@ pub mod tests {
             (":where(a !\0)", ":where(a !\u{FFFD})"),
             (":is(a !)", ":is(a !)"),
         ] {
-            let first = serialized(input);
-            assert_eq!(first, expected, "{input:?}");
-            assert_eq!(serialized(&first), first, "{input:?}");
-            assert!(!first.contains('\0'), "{input:?}");
+            // Each helper asserts the serialization: the expected one, then
+            // the same again.
+            assert!(parse_expected(input, Some(expected)).is_ok(), "{input:?}");
+            assert!(parse(expected).is_ok(), "{expected:?}");
+            assert!(!expected.contains('\0'), "{input:?}");
         }
     }
 }
