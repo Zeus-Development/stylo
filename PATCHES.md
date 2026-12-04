@@ -203,6 +203,9 @@ apart from the packaging files.
 | `exact-quarter-turns` | `stylo`: `values/generics/transform.rs` | Correctness: CSS Transforms 1 section 9 maps `rotate()`, `rotateX()`, `rotateY()`, `rotateZ()` and `rotate3d()` to the rotation matrix of the angle's sine and cosine; upstream took them from `sin` and `cos` of the angle in radians, so a whole multiple of a quarter turn left residue such as 6.1e-17 where the matrix holds 0, and rotations that add up to whole turns did not compose to the identity. An angle that is a whole multiple of 90 degrees, in any unit after its conversion to degrees, now takes the exact sine and cosine (0 and ±1) in euclid's own formula; every other angle takes upstream's path unchanged | `viper-style::cascade quarter_turns::quarter_turns_give_exact_matrices` | Candidate; draft to the owner first | Viper STYLO-EXACT-QUARTER-TURNS-1 | 63 / 58 |
 | `overscroll-behavior-ungate` | `stylo`: `properties/longhands.toml`, `properties/shorthands.toml`, `values/specified/box.rs`, `properties/declaration_block.rs` (its tests) | Standard: CSS Overscroll Behavior 1's `overscroll-behavior-x`, `-y`, `-block` and `-inline` and their shorthand `overscroll-behavior` (section 2) sat behind upstream's `layout.unimplemented` preference, which servo builds never set, so an author's `overscroll-behavior: contain` was dropped and no embedder could stop a scroll chain by it; the gate goes for this family alone (the preference still gates 51 other properties, each to be ungated with its implementation), and they parse and compute in servo builds with upstream's values and the specification's `chain` keyword, which upstream lacked | `viper-style::cascade fork_patches::overscroll_behavior_ungate` | Candidate; draft to the owner first | Viper STYLO-OVERSCROLL-UNGATE-1 | 26 / 44 |
 | `flow-start-end` | `stylo`: `values/specified/align.rs`, `values/computed/align.rs`, `properties/declaration_block.rs` (its tests) | Standard: CSS Box Alignment's `flow-start` and `flow-end`, value aliases of `flex-start` and `flex-end` and the canonical form of both (CSSWG resolution of 2026-08-05 on w3c/csswg-drafts#14052), which upstream lacks: they parse wherever `flex-start`/`flex-end` do, a specified value keeps the written keyword, a computed value holds only the `flex-*` form, so layout and every other reader of computed values are unchanged, and the resolved value that serializes the computed style is the `flow-*` form, as upstream WPT's css/css-align/parsing pages assert | `viper-style::cascade flow_start_end::flow_start_end_compute_in_their_canonical_form` | Candidate; draft to the owner first | Viper CSS-FLOW-START-END-1 | 149 / 116 |
+| `infinite-literal-calc` | `stylo`: `values/mod.rs`, `values/specified/calc.rs`, `values/specified/resolution.rs`, `properties/declaration_block.rs` (its tests) | Standard: CSS Values 4's degenerate numeric constants make an infinite or NaN value a calculation's (`calc(infinity * 1px)`); upstream serialized a literal past `f32`'s range (`1e88px`, overflowed to infinity) as `infinity * 1px`, the inside of a `calc()` without it, which a second parse dropped. A specified value that is not finite now serializes inside `calc()`; a calculation's leaf keeps the bare form, so a calculation serializes as before, and every finite value is unchanged | `viper-style::cascade serialize_round_trips::a_length_past_f32s_range_serializes_inside_calc` | Candidate; draft to the owner first | Viper STYLE-INFINITE-LENGTH-SERIALIZE-1 | LINES_ILC |
+| `invalid-selector-nul` | `selectors`: `parser.rs` (and its test) | Standard: CSS Syntax 3's preprocessing reads U+0000 as U+FFFD, which the tokenizer does, but the source text a forgiving selector list keeps for an invalid selector was the raw slice, so `:is(\x0b\0)` serialized with the NUL and parsed again as another selector; the kept text now holds U+FFFD for each NUL | `viper-style::cascade serialize_round_trips::an_invalid_selector_keeps_a_nul_as_u_fffd` | Candidate; draft to the owner first | Viper STYLE-INFINITE-LENGTH-SERIALIZE-1 (for STYLE-SELECTOR-NUL-SERIALIZE-1) | LINES_ISN |
+| `general-enclosed-closed` | `stylo`: `parser.rs` (with its tests), `queries/condition.rs`, `stylesheets/supports_rule.rs` | Standard: CSS Syntax 3 closes a block, function, string, comment or URL that the input ends inside, but the source text upstream kept to serialize as written (both `<general-enclosed>` forms, and `@supports`' unknown syntax, declaration and `selector()`) lacked the closers, so the media text `((` serialized as `(()` and again as `(())`: it never settled. `closed_source_text` appends them, by the rules of a custom property's value, with escaped quotes, URL parentheses and backslashes told apart | `viper-style::cascade serialize_round_trips::a_media_query_list_left_open_settles_in_one_round` | Candidate; draft to the owner first | Viper STYLE-INFINITE-LENGTH-SERIALIZE-1 (for STYLE-MEDIA-UNCLOSED-SERIALIZE-1) | LINES_GEC |
 "Lines" counts added lines in the patched file, comments included, above
 and inside the test module. The `miri` proof is Viper's gate step `miri`, which runs
 `viper-style`'s API tests (selectors over Viper's DOM, through these thin
@@ -3358,6 +3361,85 @@ Problem, change, every spot, the Miri commands and the before/after results:
   `flow_start_end_compute_through_the_shorthands_and_inheritance` and
   `flow_start_end_are_supported_and_their_misspellings_refused` beside it,
   and viper-layout's `flow_start_and_flow_end_lay_out_as_their_flex_aliases`.
+- **Commands.** `cargo test -p stylo --features servo --lib`.
+- **Upstream.** Generic, so a candidate; a draft goes to the Viper owner
+  first.
+
+## Patch `infinite-literal-calc`
+
+- **Problem.** A dimension literal past `f32`'s range (`margin: 1e88px`,
+  `width: 3100108000000000000000000000614891469099px`) parses to an
+  infinite value, and upstream's `serialize_specified_dimension` wrote it
+  as `infinity * 1px`: the inside of a `calc()` without the `calc()`
+  (CSS Values 4's degenerate numeric constants: an infinite length is
+  `calc(infinity * 1px)`). That text does not parse, so a second parse
+  dropped the declaration. Viper's fuzz target `css_sheet` found it nine
+  times in an hour.
+- **Change.** `serialize_specified_dimension` wraps a value that is not
+  finite in `calc()` as if it were one; a finite value takes upstream's
+  path unchanged. A calculation's leaves called the same function, so
+  `Leaf` gets a hand-written `ToCss` that writes each leaf's dimension
+  bare through `serialize_calc_leaf_dimension` (upstream's body), as the
+  derive did, and a calculation serializes exactly as before.
+  `NoCalcResolution` gains `unitless_value` and `unit`, which the other
+  leaves have.
+- **Spots.** `style/values/mod.rs`, `style/values/specified/calc.rs`
+  (`Leaf`'s `ToCss`), `style/values/specified/resolution.rs` and
+  `style/properties/declaration_block.rs` (the test module).
+- **Fork tests.** `a_literal_past_f32s_range_serializes_inside_calc`
+  (lengths, a percentage, an angle, a time and a number past the range,
+  positive and negative, each parsing again to itself) and
+  `calculations_and_finite_values_serialize_as_before`.
+- **Viper proof.** `serialize_round_trips::a_length_past_f32s_range_serializes_inside_calc`:
+  the fuzz inputs' properties through a constructed sheet's rules.
+- **Commands.** `cargo test -p stylo --features servo --lib`.
+- **Upstream.** Generic, so a candidate; a draft goes to the Viper owner
+  first.
+
+## Patch `invalid-selector-nul`
+
+- **Problem.** A forgiving selector list (`:is()`, `:where()`) keeps an
+  invalid selector as its source text, which serializes as written.
+  CSS Syntax 3's preprocessing replaces U+0000 with U+FFFD before
+  tokenizing; cssparser's tokenizer does that inside each token, but the
+  kept text was the raw slice. So `:is(\x0b\0)` (a vertical tab, which is
+  not CSS whitespace, then a NUL) serialized with the NUL, and its second
+  parse read a U+FFFD type selector: another selector.
+- **Change.** `Selector::new_invalid` keeps the text with each NUL as
+  U+FFFD. It is the one place where the fork keeps a selector's raw input.
+- **Spots.** `selectors/parser.rs`: `new_invalid` and the test module.
+- **Fork tests.** `an_invalid_selector_keeps_the_preprocessed_text`.
+- **Viper proof.** `serialize_round_trips::an_invalid_selector_keeps_a_nul_as_u_fffd`.
+- **Commands.** `cargo test -p selectors --lib`.
+- **Upstream.** Generic, so a candidate; a draft goes to the Viper owner
+  first.
+
+## Patch `general-enclosed-closed`
+
+- **Problem.** A `<general-enclosed>` in a media or container query, and
+  `@supports`' unknown syntax, declarations and `selector()`, keep their
+  source text and serialize it as written. CSS Syntax 3 closes a block,
+  function, string, comment or URL that the input ends inside, so a
+  query can parse from text that lacks closers, and the kept text lacked
+  them too: the media text `((` serialized as `(()`, then as `(())`, so
+  it settled only on the second round. Viper's fuzz target `css_values`
+  found it 6,197 times in an hour.
+- **Change.** `parser::closed_source_text` takes the kept text and
+  appends what closes it, innermost first, by the rules of a custom
+  property's value (`parse_declaration_value_block`): `)`, `]` and `}` for
+  blocks and functions, the opening quote for a string, `*/` (or `/`) for
+  a comment, `)` for a URL and U+FFFD for an escape of the end. An escaped
+  quote, URL parenthesis or backslash does not count as a closer, and a
+  backslash that escapes a string's end is dropped. The five sites use it.
+- **Spots.** `style/parser.rs` (the helper and the test module),
+  `style/queries/condition.rs` (both `GeneralEnclosed` forms) and
+  `style/stylesheets/supports_rule.rs` (`FutureSyntax`, `Declaration` and
+  `selector()`).
+- **Fork tests.** `source_text_closes_what_the_input_left_open` (each
+  closer, the escaped forms, and closed text left as it is),
+  `a_media_list_left_open_settles_in_one_round` and
+  `a_supports_condition_left_open_settles_in_one_round`.
+- **Viper proof.** `serialize_round_trips::a_media_query_list_left_open_settles_in_one_round`.
 - **Commands.** `cargo test -p stylo --features servo --lib`.
 - **Upstream.** Generic, so a candidate; a draft goes to the Viper owner
   first.
