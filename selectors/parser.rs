@@ -1569,7 +1569,12 @@ impl<Impl: SelectorImpl> Selector<Impl> {
                     SelectorFlags::empty()
                 },
             },
-            std::iter::once(Component::Invalid(Arc::new(String::from(s.trim())))),
+            // VIPER-PATCH(invalid-selector-nul): the source text kept is the
+            // preprocessed input (CSS Syntax 3 section 3.3: U+0000 becomes
+            // U+FFFD before tokenizing). The tokenizer reads a NUL as U+FFFD,
+            // but upstream kept the raw slice, so `:is(\x0b\0)` wrote the NUL
+            // and parsed again as `:is(\u{FFFD})`, another selector.
+            std::iter::once(Component::Invalid(Arc::new(s.trim().replace('\0', "\u{FFFD}")))),
         ))
     }
 
@@ -5522,5 +5527,23 @@ pub mod tests {
         }
         let host_context = parse(":host-context(div)").unwrap();
         assert!(host_context.slice()[0].iter().all(|c| c.is_host()));
+    }
+
+    // VIPER-PATCH(invalid-selector-nul): the patch's fork test.
+    #[test]
+    fn an_invalid_selector_keeps_the_preprocessed_text() {
+        let serialized = |input: &str| parse(input).unwrap().to_css_string();
+        for (input, expected) in [
+            (":is(\x0b\0)", ":is(\u{FFFD})"),
+            (":is(\x0b a\0b)", ":is(a\u{FFFD}b)"),
+            (":is(\0, p)", ":is(\u{FFFD}, p)"),
+            (":where(a !\0)", ":where(a !\u{FFFD})"),
+            (":is(a !)", ":is(a !)"),
+        ] {
+            let first = serialized(input);
+            assert_eq!(first, expected, "{input:?}");
+            assert_eq!(serialized(&first), first, "{input:?}");
+            assert!(!first.contains('\0'), "{input:?}");
+        }
     }
 }
