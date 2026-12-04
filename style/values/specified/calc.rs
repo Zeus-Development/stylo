@@ -32,10 +32,13 @@ use debug_unreachable::debug_unreachable;
 use smallvec::SmallVec;
 use std::cmp;
 use std::convert::AsRef;
+// VIPER-PATCH(infinite-literal-calc): `Leaf`'s `ToCss` by hand.
+use std::fmt::{self, Write};
 use strum::IntoEnumIterator;
 use strum_macros::{AsRefStr, EnumIter};
 use style_traits::values::specified::AllowedNumericType;
-use style_traits::{ParseError, SpecifiedValueInfo, StyleParseErrorKind};
+// VIPER-PATCH(infinite-literal-calc): `Leaf`'s `ToCss` by hand.
+use style_traits::{CssWriter, ParseError, SpecifiedValueInfo, StyleParseErrorKind, ToCss};
 use thin_vec::ThinVec;
 
 /// The name of the mathematical function that we're parsing.
@@ -105,7 +108,8 @@ impl MathFunction {
 pub type CalcPercentageLeaf = GenericCalcPercentageLeaf<NoCalcPercentage>;
 
 /// A leaf node inside a `Calc` expression's AST.
-#[derive(Clone, Debug, MallocSizeOf, PartialEq, ToCss, ToShmem)]
+// VIPER-PATCH(infinite-literal-calc): `ToCss` by hand, below.
+#[derive(Clone, Debug, MallocSizeOf, PartialEq, ToShmem)]
 #[repr(u8)]
 pub enum Leaf {
     /// `<length>`
@@ -124,6 +128,29 @@ pub enum Leaf {
     Number(NoCalcNumber),
     /// A tree-counting function.
     TreeCountingFunction(TreeCountingFunction),
+}
+
+// VIPER-PATCH(infinite-literal-calc): a leaf writes its dimension bare, as
+// upstream's derive did through each value's `ToCss`, since those now wrap a
+// value that is not finite in its own `calc()`, which inside a calculation
+// would nest one.
+impl ToCss for Leaf {
+    fn to_css<W>(&self, dest: &mut CssWriter<W>) -> fmt::Result
+    where
+        W: Write,
+    {
+        let (value, unit) = match *self {
+            Self::Length(ref l) => (l.unitless_value(), l.unit()),
+            Self::Angle(ref a) => (a.unitless_value(), a.unit()),
+            Self::Time(ref t) => (t.unitless_value(), t.unit()),
+            Self::Resolution(ref r) => (r.unitless_value(), r.unit()),
+            Self::Percentage(ref p) => (p.get() * 100., "%"),
+            Self::Number(ref n) => (n.value(), ""),
+            Self::ColorComponent(ref c) => return c.to_css(dest),
+            Self::TreeCountingFunction(ref f) => return f.to_css(dest),
+        };
+        crate::values::serialize_calc_leaf_dimension(value, unit, dest)
+    }
 }
 
 impl ToTyped for Leaf {

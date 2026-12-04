@@ -154,10 +154,33 @@ pub fn serialize_specified_dimension<W>(
 where
     W: Write,
 {
+    // VIPER-PATCH(infinite-literal-calc): a value that is not finite only
+    // exists as a calculation (CSS Values 4's degenerate numeric constants:
+    // "infinity * 1px" is the inside of a calc()), so it serializes inside
+    // calc() even when
+    // it was written as a literal past f32's range (`1e88px`): upstream wrote
+    // `infinity * 1px` bare, which does not parse again. A leaf inside a
+    // calculation writes the bare form, `serialize_calc_leaf_dimension`.
+    let was_calc = was_calc || !v.is_finite();
     if was_calc {
         dest.write_str("calc(")?;
     }
 
+    serialize_calc_leaf_dimension(v, unit, dest)?;
+
+    if was_calc {
+        dest.write_char(')')?;
+    }
+    Ok(())
+}
+
+/// VIPER-PATCH(infinite-literal-calc): a dimension as a calculation's leaf
+/// writes it, with no `calc()` of its own: upstream's body of
+/// `serialize_specified_dimension`.
+pub fn serialize_calc_leaf_dimension<W>(v: f32, unit: &str, dest: &mut CssWriter<W>) -> fmt::Result
+where
+    W: Write,
+{
     if !v.is_finite() {
         // https://drafts.csswg.org/css-values/#calc-error-constants:
         // "While not technically numbers, these keywords act as numeric values,
@@ -179,12 +202,7 @@ where
         v.to_css(dest)?;
     }
 
-    dest.write_str(unit)?;
-
-    if was_calc {
-        dest.write_char(')')?;
-    }
-    Ok(())
+    dest.write_str(unit)
 }
 
 /// A CSS string stored as an `Atom`.

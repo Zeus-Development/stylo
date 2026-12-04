@@ -106,6 +106,20 @@ impl NoCalcResolution {
         self.unit
     }
 
+    // VIPER-PATCH(infinite-literal-calc): the value and its unit's text, as
+    // a calculation's leaf serializes them.
+    /// Returns the unitless, raw value.
+    #[inline]
+    pub fn unitless_value(&self) -> CSSFloat {
+        self.value
+    }
+
+    /// Returns the unit of the resolution as a string.
+    #[inline]
+    pub fn unit(&self) -> &'static str {
+        self.unit.as_str()
+    }
+
     /// Parse a resolution given a value and unit.
     pub fn parse_dimension(value: CSSFloat, unit: &str) -> Result<Self, ()> {
         let unit = ResolutionUnit::from_str(unit)?;

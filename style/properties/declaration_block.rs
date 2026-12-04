@@ -2881,3 +2881,51 @@ mod servo_pointer_events_svg_values_tests {
         assert_eq!(initial.to_css_string(), "auto");
     }
 }
+
+// VIPER-PATCH(infinite-literal-calc): the patch's fork tests.
+#[cfg(test)]
+mod infinite_literal_calc_tests {
+    use super::servo_scrollbars_margin_trim_tests::declared;
+
+    #[test]
+    fn a_literal_past_f32s_range_serializes_inside_calc() {
+        for (name, css, serialized) in [
+            ("margin-left", "1e88px", "calc(infinity * 1px)"),
+            ("margin-left", "-1e88px", "calc(-infinity * 1px)"),
+            ("padding-top", "1e40em", "calc(infinity * 1em)"),
+            ("width", "3100108000000000000000000000614891469099px", "calc(infinity * 1px)"),
+            ("width", "1e88%", "calc(infinity * 1%)"),
+            ("font-size", "1e111px", "calc(infinity * 1px)"),
+            ("column-gap", "1e39px", "calc(infinity * 1px)"),
+            ("rotate", "1e88deg", "calc(infinity * 1deg)"),
+            ("transition-duration", "1e88s", "calc(infinity * 1s)"),
+            ("scale", "1e88", "calc(infinity)"),
+        ] {
+            let first = declared(name, css);
+            assert_eq!(first.as_deref(), Some(serialized), "{name}: {css}");
+            assert_eq!(declared(name, serialized), first, "{name}: {serialized}");
+        }
+    }
+
+    #[test]
+    fn calculations_and_finite_values_serialize_as_before() {
+        for (name, css) in [
+            ("width", "calc(infinity * 1px)"),
+            ("margin-left", "calc(-infinity * 1px)"),
+            ("width", "calc(NaN * 1px)"),
+            ("width", "calc(10px + 5%)"),
+            ("rotate", "calc(infinity * 1deg)"),
+            ("width", "10px"),
+            ("width", "3e38px"),
+            ("rotate", "90deg"),
+            ("scale", "2"),
+        ] {
+            let first = declared(name, css);
+            assert!(first.is_some(), "{name}: {css} is dropped");
+            assert_eq!(declared(name, first.as_deref().unwrap()), first, "{name}: {css}");
+            assert!(!first.as_deref().unwrap().contains("calc(calc("), "{name}: {first:?}");
+        }
+        assert_eq!(declared("width", "10px").as_deref(), Some("10px"));
+        assert_eq!(declared("width", "calc(infinity * 1px)").as_deref(), Some("calc(infinity * 1px)"));
+    }
+}
