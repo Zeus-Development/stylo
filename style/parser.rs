@@ -323,7 +323,11 @@ fn push_missing_closers(input: &mut Parser, missing: &mut String) {
             Token::Comment(_) => {
                 let text = input.slice_from(start);
                 if text.len() < 4 || !text.ends_with("*/") {
-                    missing.push_str(if text.len() > 2 && text.ends_with('*') { "/" } else { "*/" });
+                    missing.push_str(if text.len() > 2 && text.ends_with('*') {
+                        "/"
+                    } else {
+                        "*/"
+                    });
                 }
                 continue;
             },
@@ -406,7 +410,15 @@ mod closed_source_text_tests {
             assert_eq!(closed_source_text(text), closed, "{text:?}");
             assert_eq!(closed_source_text(closed), closed, "{closed:?}");
         }
-        for text in ["", "(a)", "f(x) [y] {z}", "('a') (\"b\")", "url(a)", "/**/", "(a\\))"] {
+        for text in [
+            "",
+            "(a)",
+            "f(x) [y] {z}",
+            "('a') (\"b\")",
+            "url(a)",
+            "/**/",
+            "(a\\))",
+        ] {
             assert_eq!(closed_source_text(text), text, "{text:?}");
         }
     }
@@ -436,7 +448,16 @@ mod closed_source_text_tests {
             MediaList::parse(&mut context, &mut Parser::new(text)).to_css_string()
         };
         assert_eq!(serialized("(("), "(())");
-        for text in ["((", "(", "f(", "(a: (b", "not (x [", "screen and (((", "(a) or ('b", "(width"] {
+        for text in [
+            "((",
+            "(",
+            "f(",
+            "(a: (b",
+            "not (x [",
+            "screen and (((",
+            "(a) or ('b",
+            "(width",
+        ] {
             let first = serialized(text);
             assert_eq!(serialized(&first), first, "{text:?}");
         }
@@ -455,7 +476,11 @@ mod closed_source_text_tests {
         };
         for text in ["((", "(a: (b", "selector(a[b", "f(x", "(a) or (b: 'c"] {
             let first = serialized(text).unwrap_or_else(|| panic!("{text:?} does not parse"));
-            assert_eq!(serialized(&first).as_deref(), Some(first.as_str()), "{text:?}");
+            assert_eq!(
+                serialized(&first).as_deref(),
+                Some(first.as_str()),
+                "{text:?}"
+            );
         }
     }
 }

@@ -1574,7 +1574,9 @@ impl<Impl: SelectorImpl> Selector<Impl> {
             // U+FFFD before tokenizing). The tokenizer reads a NUL as U+FFFD,
             // but upstream kept the raw slice, so `:is(\x0b\0)` wrote the NUL
             // and parsed again as `:is(\u{FFFD})`, another selector.
-            std::iter::once(Component::Invalid(Arc::new(s.trim().replace('\0', "\u{FFFD}")))),
+            std::iter::once(Component::Invalid(Arc::new(
+                s.trim().replace('\0', "\u{FFFD}"),
+            ))),
         ))
     }
 

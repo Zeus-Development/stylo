@@ -2893,7 +2893,11 @@ mod infinite_literal_calc_tests {
             ("margin-left", "1e88px", "calc(infinity * 1px)"),
             ("margin-left", "-1e88px", "calc(-infinity * 1px)"),
             ("padding-top", "1e40em", "calc(infinity * 1em)"),
-            ("width", "3100108000000000000000000000614891469099px", "calc(infinity * 1px)"),
+            (
+                "width",
+                "3100108000000000000000000000614891469099px",
+                "calc(infinity * 1px)",
+            ),
             ("width", "1e88%", "calc(infinity * 1%)"),
             ("font-size", "1e111px", "calc(infinity * 1px)"),
             ("column-gap", "1e39px", "calc(infinity * 1px)"),
@@ -2922,10 +2926,20 @@ mod infinite_literal_calc_tests {
         ] {
             let first = declared(name, css);
             assert!(first.is_some(), "{name}: {css} is dropped");
-            assert_eq!(declared(name, first.as_deref().unwrap()), first, "{name}: {css}");
-            assert!(!first.as_deref().unwrap().contains("calc(calc("), "{name}: {first:?}");
+            assert_eq!(
+                declared(name, first.as_deref().unwrap()),
+                first,
+                "{name}: {css}"
+            );
+            assert!(
+                !first.as_deref().unwrap().contains("calc(calc("),
+                "{name}: {first:?}"
+            );
         }
         assert_eq!(declared("width", "10px").as_deref(), Some("10px"));
-        assert_eq!(declared("width", "calc(infinity * 1px)").as_deref(), Some("calc(infinity * 1px)"));
+        assert_eq!(
+            declared("width", "calc(infinity * 1px)").as_deref(),
+            Some("calc(infinity * 1px)")
+        );
     }
 }
