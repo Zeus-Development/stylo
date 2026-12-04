@@ -11,7 +11,8 @@ use crate::stylesheets::{CssRuleType, CssRuleTypes, Namespaces, Origin, UrlExtra
 // VIPER-PATCH(stylesheet-parse-options): the parse options.
 use crate::stylesheets::ParseOptions;
 use crate::use_counters::UseCounters;
-use cssparser::{Parser, SourceLocation, UnicodeRange};
+// VIPER-PATCH(general-enclosed-closed): `Token`, for `closed_source_text`.
+use cssparser::{Parser, SourceLocation, Token, UnicodeRange};
 use selectors::parser::ParseRelative;
 use std::borrow::Cow;
 use style_traits::{OneOrMoreSeparated, ParseError, ParsingMode, Separator};
@@ -279,5 +280,182 @@ impl Parse for crate::OwnedStr {
 impl Parse for UnicodeRange {
     fn parse(_: &ParserContext, input: &mut Parser) -> Result<Self, ParseError> {
         Ok(UnicodeRange::parse(input)?)
+    }
+}
+
+// VIPER-PATCH(general-enclosed-closed): source text kept to serialize as
+// written closes what the end of the input left open.
+/// `text`, the source text a parser kept to serialize as written (a
+/// `<general-enclosed>`, an `@supports` condition's unknown syntax, its
+/// declaration or `selector()`), with the characters that close what the
+/// end of the input left open. CSS Syntax 3 closes a block, function,
+/// string, comment or URL that the input ends inside, but the source text
+/// lacks the closers, so upstream serialized `((` as `(()`, which parsed
+/// again as `(())`: the text never settled. With them it settles at once.
+/// The rules are those of a custom property's value
+/// (`custom_properties::parse_declaration_value_block`), with escaped
+/// closing quotes, URL parentheses and backslashes told apart.
+pub fn closed_source_text(text: &str) -> String {
+    let mut missing = String::new();
+    push_missing_closers(&mut Parser::new(text), &mut missing);
+    let mut css = text.to_owned();
+    // A backslash that escapes the end of a string is dropped (CSS Syntax 3
+    // section 4.3.5), so it must not escape the closing quote.
+    if missing.starts_with(['"', '\'']) && trailing_backslashes(&css) % 2 == 1 {
+        css.pop();
+    }
+    css.push_str(&missing);
+    css
+}
+
+/// The characters that close what `input` leaves open at its end, innermost
+/// first, pushed onto `missing`.
+fn push_missing_closers<'i>(input: &mut Parser<'i, '_>, missing: &mut String) {
+    loop {
+        let start = input.position();
+        let Ok(token) = input.next_including_whitespace_and_comments() else {
+            return;
+        };
+        let closer = match *token {
+            Token::Function(_) | Token::ParenthesisBlock => ")",
+            Token::SquareBracketBlock => "]",
+            Token::CurlyBracketBlock => "}",
+            Token::Comment(_) => {
+                let text = input.slice_from(start);
+                if text.len() < 4 || !text.ends_with("*/") {
+                    missing.push_str(if text.len() > 2 && text.ends_with('*') { "/" } else { "*/" });
+                }
+                continue;
+            },
+            Token::QuotedString(_) => {
+                let text = input.slice_from(start);
+                let quote = text.chars().next().unwrap_or('"');
+                if text.len() < 2 || !ends_with_unescaped(text, quote) {
+                    missing.push(quote);
+                }
+                continue;
+            },
+            Token::Ident(ref value)
+            | Token::AtKeyword(ref value)
+            | Token::Hash(ref value)
+            | Token::IDHash(ref value)
+            | Token::UnquotedUrl(ref value)
+            | Token::Dimension {
+                unit: ref value, ..
+            } => {
+                let url = matches!(*token, Token::UnquotedUrl(_));
+                let escaped_end = value.ends_with('\u{FFFD}');
+                let text = input.slice_from(start);
+                // A backslash that escapes the end of the input is U+FFFD.
+                if escaped_end && trailing_backslashes(text) % 2 == 1 {
+                    missing.push('\u{FFFD}');
+                }
+                if url && !ends_with_unescaped(text, ')') {
+                    missing.push(')');
+                }
+                continue;
+            },
+            _ => continue,
+        };
+        let mut inner_end = None;
+        let _ = input.parse_nested_block(|input| -> Result<(), ParseError<'i>> {
+            push_missing_closers(input, missing);
+            inner_end = Some(input.position());
+            Ok(())
+        });
+        if inner_end == Some(input.position()) {
+            missing.push_str(closer);
+        }
+    }
+}
+
+/// Whether `text` ends with `end` that no backslash escapes.
+fn ends_with_unescaped(text: &str, end: char) -> bool {
+    text.strip_suffix(end)
+        .is_some_and(|before| trailing_backslashes(before) % 2 == 0)
+}
+
+/// The number of backslashes `text` ends with.
+fn trailing_backslashes(text: &str) -> usize {
+    text.len() - text.trim_end_matches('\\').len()
+}
+
+// VIPER-PATCH(general-enclosed-closed): the patch's fork tests.
+#[cfg(test)]
+mod closed_source_text_tests {
+    use super::closed_source_text;
+
+    #[test]
+    fn source_text_closes_what_the_input_left_open() {
+        for (text, closed) in [
+            ("((", "(())"),
+            ("(a [b {c", "(a [b {c}])"),
+            ("f(x", "f(x)"),
+            ("(url(a", "(url(a))"),
+            ("(url(a\\)", "(url(a\\)))"),
+            ("('a", "('a')"),
+            ("(\"a\\\"", "(\"a\\\"\")"),
+            ("('a\\", "('a')"),
+            ("('a\\\\", "('a\\\\')"),
+            ("(a /*", "(a /**/)"),
+            ("(a /**", "(a /**/)"),
+            ("(a /*/", "(a /*/*/)"),
+            ("(a\\", "(a\\\u{FFFD})"),
+            ("(a\\\\", "(a\\\\)"),
+        ] {
+            assert_eq!(closed_source_text(text), closed, "{text:?}");
+            assert_eq!(closed_source_text(closed), closed, "{closed:?}");
+        }
+        for text in ["", "(a)", "f(x) [y] {z}", "('a') (\"b\")", "url(a)", "/**/", "(a\\))"] {
+            assert_eq!(closed_source_text(text), text, "{text:?}");
+        }
+    }
+
+    #[test]
+    fn a_media_list_left_open_settles_in_one_round() {
+        use crate::context::QuirksMode;
+        use crate::media_queries::MediaList;
+        use crate::parser::ParserContext;
+        use crate::stylesheets::{CssRuleType, Origin, UrlExtraData};
+        use cssparser::Parser;
+        use style_traits::{ParsingMode, ToCss};
+
+        let url = UrlExtraData::from(::url::Url::parse("about:blank").unwrap());
+        let serialized = |text: &str| {
+            let mut context = ParserContext::new(
+                Origin::Author,
+                &url,
+                Some(CssRuleType::Media),
+                ParsingMode::DEFAULT,
+                QuirksMode::NoQuirks,
+                Default::default(),
+                None,
+                None,
+                Default::default(),
+            );
+            MediaList::parse(&mut context, &mut Parser::new(text)).to_css_string()
+        };
+        assert_eq!(serialized("(("), "(())");
+        for text in ["((", "(", "f(", "(a: (b", "not (x [", "screen and (((", "(a) or ('b", "(width"] {
+            let first = serialized(text);
+            assert_eq!(serialized(&first), first, "{text:?}");
+        }
+    }
+
+    #[test]
+    fn a_supports_condition_left_open_settles_in_one_round() {
+        use crate::stylesheets::supports_rule::SupportsCondition;
+        use cssparser::Parser;
+        use style_traits::ToCss;
+
+        let serialized = |text: &str| {
+            SupportsCondition::parse(&mut Parser::new(text))
+                .map(|condition| condition.to_css_string())
+                .ok()
+        };
+        for text in ["((", "(a: (b", "selector(a[b", "f(x", "(a) or (b: 'c"] {
+            let first = serialized(text).unwrap_or_else(|| panic!("{text:?} does not parse"));
+            assert_eq!(serialized(&first).as_deref(), Some(first.as_str()), "{text:?}");
+        }
     }
 }

@@ -311,7 +311,10 @@ impl OperationParser for StyleQuery {
                     i.expect_colon()?;
                     consume_any_value(i)
                 })?;
-                Ok(Self::GeneralEnclosed(input.slice_from(start).to_owned()))
+                // VIPER-PATCH(general-enclosed-closed): closed as the input's end closes it.
+                Ok(Self::GeneralEnclosed(crate::parser::closed_source_text(
+                    input.slice_from(start),
+                )))
             },
             _ => Err(ParseError::unexpected_token()),
         }
@@ -981,7 +984,8 @@ impl OperationParser for QueryCondition {
         }
         input.parse_nested_block(consume_any_value)?;
         Ok(Self::GeneralEnclosed(
-            input.slice_from(start).to_owned(),
+            // VIPER-PATCH(general-enclosed-closed): closed as the input's end closes it.
+            crate::parser::closed_source_text(input.slice_from(start)),
             context.url_data.clone(),
         ))
     }

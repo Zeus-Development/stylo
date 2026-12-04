@@ -149,8 +149,9 @@ impl SupportsCondition {
             "selector" => {
                 let pos = input.position();
                 consume_any_value(input)?;
+                // VIPER-PATCH(general-enclosed-closed): closed as the input's end closes it.
                 Ok(SupportsCondition::Selector(RawSelector(
-                    input.slice_from(pos).to_owned()
+                    crate::parser::closed_source_text(input.slice_from(pos))
                 )))
             },
             "font-format" if crate::pref!("layout.css.font-tech.enabled", gecko = true) => {
@@ -206,8 +207,9 @@ impl SupportsCondition {
             _ => return Err(ParseError::unexpected_token()),
         }
         input.parse_nested_block(consume_any_value)?;
+        // VIPER-PATCH(general-enclosed-closed): closed as the input's end closes it.
         Ok(SupportsCondition::FutureSyntax(
-            input.slice_from(pos).to_owned(),
+            crate::parser::closed_source_text(input.slice_from(pos)),
         ))
     }
 
@@ -391,7 +393,10 @@ impl Declaration {
         input.expect_ident()?;
         input.expect_colon()?;
         consume_any_value(input)?;
-        Ok(Declaration(input.slice_from(pos).to_owned()))
+        // VIPER-PATCH(general-enclosed-closed): closed as the input's end closes it.
+        Ok(Declaration(crate::parser::closed_source_text(
+            input.slice_from(pos),
+        )))
     }
 
     /// Determine if a declaration parses
