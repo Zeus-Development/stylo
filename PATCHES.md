@@ -206,6 +206,7 @@ apart from the packaging files.
 | `infinite-literal-calc` | `stylo`: `values/mod.rs`, `values/specified/calc.rs`, `values/specified/resolution.rs`, `properties/declaration_block.rs` (its tests) | Standard: CSS Values 4's degenerate numeric constants make an infinite or NaN value a calculation's (`calc(infinity * 1px)`); upstream serialized a literal past `f32`'s range (`1e88px`, overflowed to infinity) as `infinity * 1px`, the inside of a `calc()` without it, which a second parse dropped. A specified value that is not finite now serializes inside `calc()`; a calculation's leaf keeps the bare form, so a calculation serializes as before, and every finite value is unchanged | `viper-style::cascade serialize_round_trips::a_length_past_f32s_range_serializes_inside_calc` | Candidate; draft to the owner first | Viper STYLE-INFINITE-LENGTH-SERIALIZE-1 | 67 / 62 |
 | `invalid-selector-nul` | `selectors`: `parser.rs` (and its test) | Standard: CSS Syntax 3's preprocessing reads U+0000 as U+FFFD, which the tokenizer does, but the source text a forgiving selector list keeps for an invalid selector was the raw slice, so `:is(\x0b\0)` serialized with the NUL and parsed again as another selector; the kept text now holds U+FFFD for each NUL | `viper-style::cascade serialize_round_trips::an_invalid_selector_keeps_a_nul_as_u_fffd` | Candidate; draft to the owner first | Viper STYLE-INFINITE-LENGTH-SERIALIZE-1 (for STYLE-SELECTOR-NUL-SERIALIZE-1) | 9 / 17 |
 | `general-enclosed-closed` | `stylo`: `parser.rs` (with its tests), `queries/condition.rs`, `stylesheets/supports_rule.rs` | Standard: CSS Syntax 3 closes a block, function, string, comment or URL that the input ends inside, but the source text upstream kept to serialize as written (both `<general-enclosed>` forms, and `@supports`' unknown syntax, declaration and `selector()`) lacked the closers, so the media text `((` serialized as `(()` and again as `(())`: it never settled. `closed_source_text` appends them, by the rules of a custom property's value, with escaped quotes, URL parentheses and backslashes told apart | `viper-style::cascade serialize_round_trips::a_media_query_list_left_open_settles_in_one_round` | Candidate; draft to the owner first | Viper STYLE-INFINITE-LENGTH-SERIALIZE-1 (for STYLE-MEDIA-UNCLOSED-SERIALIZE-1) | 118 / 100 |
+| `font-family-css-wide` | `stylo`: `values/computed/font.rs`, `properties/declaration_block.rs` (its tests) | Standard: CSS Fonts 4 section 2.1 excludes every CSS-wide keyword, and `default`, from an unquoted family name; upstream's list predates CSS Cascade 5's `revert-layer`, so `font-family: a, revert-layer` and the `font` value `medium revert-layer` parsed with a family named `revert-layer` (WPT `css/css-font-loading/fontfaceset-load-css-wide-keywords.html`, which Chrome passes). `revert-layer` now joins the reserved words: alone it is no family name, quoted or followed by more words it is one, as for upstream's other reserved words | `viper-style::values font::tests::parse_font_rejects_css_wide_keywords_as_family_names`, and the WPT test above in a document and a worker | Candidate; draft to the owner first | Viper FONT-FAMILY-CSS-WIDE-1 | 7 / 47 |
 "Lines" counts added lines in the patched file, comments included, above
 and inside the test module. The `miri` proof is Viper's gate step `miri`, which runs
 `viper-style`'s API tests (selectors over Viper's DOM, through these thin
@@ -3440,6 +3441,31 @@ Problem, change, every spot, the Miri commands and the before/after results:
   `a_media_list_left_open_settles_in_one_round` and
   `a_supports_condition_left_open_settles_in_one_round`.
 - **Viper proof.** `serialize_round_trips::a_media_query_list_left_open_settles_in_one_round`.
+- **Commands.** `cargo test -p stylo --features servo --lib`.
+- **Upstream.** Generic, so a candidate; a draft goes to the Viper owner
+  first.
+
+## Patch `font-family-css-wide`
+
+- **Problem.** CSS Fonts 4 section 2.1 says an unquoted family name must
+  not be a CSS-wide keyword or `default`. Upstream's `SingleFontFamily`
+  parser reserves `inherit`, `initial`, `unset`, `revert` and `default`
+  but not `revert-layer`, which CSS Cascade 5 added later. So
+  `font-family: a, revert-layer` parsed, and so did the `font` value
+  `medium revert-layer` that `FontFaceSet.load()` reads, which WPT's
+  `css/css-font-loading/fontfaceset-load-css-wide-keywords.html` expects
+  to throw a `SyntaxError`, as it does in Chrome.
+- **Change.** `revert-layer` joins the reserved words. As for the
+  others, a lone reserved word is no family name; quoted, or followed by
+  more words (`revert-layer b`), it still names one.
+- **Spots.** `style/values/computed/font.rs` (`SingleFontFamily::parse`)
+  and `style/properties/declaration_block.rs` (the test module).
+- **Fork tests.** `css_wide_keywords_and_default_are_no_unquoted_family_name`
+  (each reserved word in `font-family`, first and last, in `font`, and in
+  capitals) and
+  `css_wide_keywords_still_name_families_quoted_or_with_more_words`.
+- **Viper proof.** `font::tests::parse_font_rejects_css_wide_keywords_as_family_names`
+  in `viper-style`, and the WPT test above in a document and a worker.
 - **Commands.** `cargo test -p stylo --features servo --lib`.
 - **Upstream.** Generic, so a candidate; a draft goes to the Viper owner
   first.

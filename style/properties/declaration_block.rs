@@ -2943,3 +2943,50 @@ mod infinite_literal_calc_tests {
         );
     }
 }
+
+// VIPER-PATCH(font-family-css-wide): the patch's fork test.
+#[cfg(test)]
+mod font_family_css_wide_tests {
+    use super::servo_scrollbars_margin_trim_tests::declared;
+
+    #[test]
+    fn css_wide_keywords_and_default_are_no_unquoted_family_name() {
+        let reserved = [
+            "inherit",
+            "initial",
+            "unset",
+            "revert",
+            "revert-layer",
+            "default",
+        ];
+        for keyword in reserved {
+            for css in [format!("a, {keyword}"), format!("{keyword}, a")] {
+                assert_eq!(declared("font-family", &css), None, "font-family: {css}");
+            }
+            let font = format!("medium {keyword}");
+            assert_eq!(declared("font", &font), None, "font: {font}");
+            let upper = format!("a, {}", keyword.to_ascii_uppercase());
+            assert_eq!(
+                declared("font-family", &upper),
+                None,
+                "font-family: {upper}"
+            );
+        }
+    }
+
+    #[test]
+    fn css_wide_keywords_still_name_families_quoted_or_with_more_words() {
+        for keyword in ["revert", "revert-layer", "default"] {
+            let quoted = format!("a, \"{keyword}\"");
+            let found = declared("font-family", &quoted);
+            assert_eq!(found.as_deref(), Some(quoted.as_str()), "{quoted}");
+            let words = format!("a, {keyword} b");
+            let found = declared("font-family", &words);
+            assert_eq!(found.as_deref(), Some(words.as_str()), "{words}");
+        }
+        assert_eq!(
+            declared("font-family", "revert-layered").as_deref(),
+            Some("revert-layered")
+        );
+    }
+}

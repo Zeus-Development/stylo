@@ -739,6 +739,13 @@ impl Parse for SingleFontFamily {
             //  and must also be quoted when used as font names.
             //  UAs must not consider these keywords as matching the <family-name> type."
             "inherit" | "initial" | "unset" | "revert" | "default" => true,
+            // VIPER-PATCH(font-family-css-wide): CSS Fonts 4 section 2.1 excludes
+            // every CSS-wide keyword from an unquoted family name, and CSS Cascade 5
+            // adds `revert-layer` to them; upstream's list predates it, so
+            // `font-family: a, revert-layer` and `font: medium revert-layer` parsed
+            // (WPT css-font-loading/fontfaceset-load-css-wide-keywords.html). Chrome
+            // rejects it as it rejects `revert`.
+            "revert-layer" => true,
             _ => false,
         };
 
