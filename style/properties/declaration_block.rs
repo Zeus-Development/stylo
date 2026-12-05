@@ -2943,3 +2943,48 @@ mod infinite_literal_calc_tests {
         );
     }
 }
+
+// VIPER-PATCH(cross-fade-serialize): the patch's fork tests.
+#[cfg(test)]
+mod cross_fade_serialize_tests {
+    use super::servo_scrollbars_margin_trim_tests::declared;
+
+    #[test]
+    fn cross_fade_writes_each_image_before_its_percentage() {
+        for (css, serialized) in [
+            (
+                "cross-fade(30% red, white)",
+                "cross-fade(red 30%, white)",
+            ),
+            (
+                "cross-fade(red 30%, 70% url(\"a.png\"))",
+                "cross-fade(red 30%, url(\"a.png\") 70%)",
+            ),
+            (
+                "cross-fade(50% red, 50% green, 50% blue)",
+                "cross-fade(red 50%, green 50%, blue 50%)",
+            ),
+            (
+                "cross-fade(cross-fade(10% red, blue) 20%, linear-gradient(red, blue))",
+                "cross-fade(cross-fade(red 10%, blue) 20%, linear-gradient(red, blue))",
+            ),
+        ] {
+            let first = declared("background-image", css);
+            assert_eq!(first.as_deref(), Some(serialized), "{css}");
+            assert_eq!(
+                declared("background-image", serialized),
+                first,
+                "{serialized}"
+            );
+        }
+        for css in [
+            "cross-fade()",
+            "cross-fade(red 10% 20%)",
+            "cross-fade(-10% red)",
+            "cross-fade(10%)",
+            "cross-fade(none)",
+        ] {
+            assert_eq!(declared("background-image", css), None, "{css}");
+        }
+    }
+}

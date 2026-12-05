@@ -26,4 +26,6 @@ fn test_basic_preferences() {
     assert!(pref!("layout.css.style-queries.enabled"));
     // VIPER-PATCH(light-dark-images): `light-dark()` images parse.
     assert!(pref!("layout.css.light-dark.images.enabled"));
+    // VIPER-PATCH(cross-fade): `cross-fade()` images parse.
+    assert!(pref!("layout.css.cross-fade.enabled"));
 }

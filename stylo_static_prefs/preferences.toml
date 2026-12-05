@@ -20,7 +20,11 @@
 "layout.css.calc-typed-arithmetic.enabled" = true
 "layout.css.color-mix-multi-color.enabled" = true
 "layout.css.content.alt-text.enabled" = false
-"layout.css.cross-fade.enabled" = false
+# VIPER-PATCH(cross-fade): CSS Images 4's `cross-fade()` (section 2.6)
+# parses wherever an image is expected, its percentages computed; upstream's
+# servo default leaves it out. Proof: Viper's
+# `cross_fade::cross_fade_parses_and_computes`.
+"layout.css.cross-fade.enabled" = true
 "layout.css.custom-media.enabled" = false
 "layout.css.display-animations.enabled" = false
 "layout.css.ellipse-corners.enabled" = false

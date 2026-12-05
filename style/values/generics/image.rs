@@ -82,9 +82,9 @@ pub struct GenericCrossFade<Image, Color, Percentage> {
 }
 
 /// An optional percent and a cross fade image.
-#[derive(
-    Clone, Debug, MallocSizeOf, PartialEq, ToComputedValue, ToResolvedValue, ToShmem, ToCss,
-)]
+// VIPER-PATCH(cross-fade-serialize): the derived `ToCss` is replaced by the
+// one below, which writes the image before its percentage.
+#[derive(Clone, Debug, MallocSizeOf, PartialEq, ToComputedValue, ToResolvedValue, ToShmem)]
 #[repr(C)]
 pub struct GenericCrossFadeElement<Image, Color, Percentage> {
     /// The percent of the final image that `image` will be.
@@ -92,6 +92,27 @@ pub struct GenericCrossFadeElement<Image, Color, Percentage> {
     /// A color or image that will be blended when cross-fade is
     /// evaluated.
     pub image: GenericCrossFadeImage<Image, Color>,
+}
+
+// VIPER-PATCH(cross-fade-serialize): CSS Images 4 section 2.6 writes
+// `<cf-image> = [ <image> | <color> ] && <percentage [0,100]>?`, so the
+// canonical order is the image, then its percentage when one was given, as
+// upstream WPT's css/css-images/cross-fade-computed-value.html asserts
+// (`cross-fade(rgb(255, 0, 0) 50%, ...)`); upstream derived the order of the
+// fields, the percentage first.
+// https://drafts.csswg.org/css-images-4/#cross-fade-function
+impl<I: ToCss, C: ToCss, P: ToCss> ToCss for GenericCrossFadeElement<I, C, P> {
+    fn to_css<W>(&self, dest: &mut CssWriter<W>) -> fmt::Result
+    where
+        W: Write,
+    {
+        self.image.to_css(dest)?;
+        if let Optional::Some(ref percent) = self.percent {
+            dest.write_char(' ')?;
+            percent.to_css(dest)?;
+        }
+        Ok(())
+    }
 }
 
 /// An image or a color. `cross-fade` takes either when blending
