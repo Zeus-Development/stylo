@@ -210,6 +210,7 @@ apart from the packaging files.
 | `cross-fade-serialize` | `stylo`: `values/generics/image.rs`, `properties/declaration_block.rs` (its tests) | Standard: CSS Images 4's `<cf-image>` is `[ <image> \| <color> ] && <percentage [0,100]>?`, so its canonical order writes the image before its percentage, as upstream WPT's `css/css-images/cross-fade-computed-value.html` asserts; upstream derived the serializer from the fields' order, the percentage first (`cross-fade(30% red, white)`). The element's `ToCss` is written by hand, the image then the percentage when one was given; the parse, which takes either order, is unchanged | `viper-style::cascade cross_fade::cross_fade_serializes_each_image_before_its_percentage` | Candidate; draft to the owner first | Viper CSS-CROSS-FADE-FORK-1 | 24 / 45 |
 | `font-family-css-wide` | `stylo`: `values/computed/font.rs`, `properties/declaration_block.rs` (its tests) | Standard: CSS Fonts 4 section 2.1 excludes every CSS-wide keyword, and `default`, from an unquoted family name; upstream's list predates CSS Cascade 5's `revert-layer`, so `font-family: a, revert-layer` and the `font` value `medium revert-layer` parsed with a family named `revert-layer` (WPT `css/css-font-loading/fontfaceset-load-css-wide-keywords.html`). `revert-layer` now joins the reserved words: alone it is no family name, quoted or followed by more words it is one, as for upstream's other reserved words | `viper-style::cascade font_family_css_wide::css_wide_keywords_and_default_are_no_unquoted_family_name`, and the WPT test above in a document and a worker | Candidate; draft to the owner first | Viper FONT-FAMILY-CSS-WIDE-1 | 6 / 47 |
 | `cross-fade-percent-range` | `stylo`: `values/specified/image.rs`, `properties/declaration_block.rs` (its test) | Standard: CSS Images 4 gives a `cross-fade()` image a `<percentage [0,100]>`, so a literal over 100% is a parse error, as WPT `css/css-backgrounds/parsing/background-image-invalid.html` expects (`cross-fade(101% red, green)`); upstream clamped it to 100% (csswg-drafts#5333 is open). A literal over 100% is now refused; a `calc()` still clamps, at computed value, as `cross-fade-computed-value.html` asserts | `viper-style::cascade cross_fade::cross_fade_refuses_a_literal_percentage_over_100` | Candidate; draft to the owner first | Viper CSS-CROSS-FADE-PERCENT-RANGE-1 (riding FONT-FAMILY-CSS-WIDE-1's pin) | 13 / 27 |
+| `servo-media-pseudos` | `stylo`: `servo/selector_parser.rs` (with its test), `invalidation/element/element_wrapper.rs` | Standard: Selectors 4 section 10's media state pseudo-classes, `:playing`, `:paused`, `:seeking`, `:buffering`, `:stalled`, `:muted` and `:volume-locked`, which HTML matches from a media element's state; upstream parses them in Gecko builds only, so a servo build refused every selector holding one. Servo builds now parse and serialize them with Gecko's element state bits (`PAUSED` for both `:playing` and `:paused`, none for `:volume-locked`), and the snapshot matching of Stylo's invalidation, which tells `:playing` from `:paused` by the element's earlier `PAUSED` bit, is no longer Gecko-only. Matching the live element stays the embedder's | `viper-style::cascade media_pseudos::media_pseudos_parse_match_and_invalidate` | Candidate; draft to the owner first | Viper CSS-MEDIA-PSEUDOS-1 | 37 / 39 |
 "Lines" counts added lines in the patched file, comments included, above
 and inside the test module. The `miri` proof is Viper's gate step `miri`, which runs
 `viper-style`'s API tests (selectors over Viper's DOM, through these thin
@@ -3542,6 +3543,42 @@ Problem, change, every spot, the Miri commands and the before/after results:
 - **Viper proof.**
   `cross_fade::cross_fade_refuses_a_literal_percentage_over_100` in
   `viper-style`, and the WPT test above.
+- **Commands.** `cargo test -p stylo --features servo --lib`.
+- **Upstream.** Generic, so a candidate; a draft goes to the Viper owner
+  first.
+
+## Patch `servo-media-pseudos`
+
+- **Problem.** Selectors 4 section 10 defines the media state
+  pseudo-classes `:playing`, `:paused`, `:seeking`, `:buffering`,
+  `:stalled`, `:muted` and `:volume-locked`, and HTML says which media
+  elements each matches. Upstream lists them in Gecko's pseudo-class table
+  only, with the element state bits `stylo_dom` already has for them, so
+  servo's parser refused every selector holding one (upstream WPT's
+  `css/selectors/media/` pages stop at `CSS.supports("selector(:playing)")`).
+- **Change.** Seven `NonTSPseudoClass` variants, named as Gecko's
+  (`Buffering`, `Muted`, `Paused`, `Playing`, `Seeking`, `Stalled`,
+  `VolumeLocked`): servo's parser takes their names (ASCII
+  case-insensitively), they serialize in lower case, and `state_flag`
+  gives Gecko's bits: `PAUSED` for `:playing` and `:paused`, `SEEKING`,
+  `BUFFERING`, `STALLED` and `MUTED`, and none for `:volume-locked`. The
+  invalidation's `ElementWrapper` already matched `:playing` and
+  `:paused` against a snapshot's `PAUSED` bit for an HTML media element
+  (`TElement::is_html_media_element`), since `:playing` is the bit's
+  absence, which the generic `intersects(flag)` path cannot say; that arm
+  is no longer Gecko-only. Which elements match the live state stays the
+  embedder's `match_non_ts_pseudo_class`, and the bits its `state`.
+- **Spots.** `style/servo/selector_parser.rs` (the enum, `ToCss`,
+  `state_flag`, `parse_non_ts_pseudo_class` and the test module) and
+  `style/invalidation/element/element_wrapper.rs` (the `cfg`).
+- **Fork tests.** `servo_media_pseudos_parse_serialize_and_flag` (the
+  seven names parsed in mixed case and serialized, each one's bit, and the
+  style-sharing revalidation of `:volume-locked` alone).
+- **Viper proof.**
+  `media_pseudos::media_pseudos_parse_match_and_invalidate` in
+  `viper-style`'s `cascade` tests: the names in a sheet and a DOM query,
+  matching from viper-dom's media flags, and the restyle after a change,
+  `:has()` included.
 - **Commands.** `cargo test -p stylo --features servo --lib`.
 - **Upstream.** Generic, so a candidate; a draft goes to the Viper owner
   first.

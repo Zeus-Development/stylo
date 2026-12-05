@@ -661,6 +661,17 @@ pub enum NonTSPseudoClass {
     UserValid,
     Valid,
     Visited,
+    // VIPER-PATCH(servo-media-pseudos): Selectors 4 section 10's media
+    // state pseudo-classes, which upstream parses in Gecko builds only.
+    // `:playing` and `:paused` read one bit, `PAUSED`, as Gecko's do.
+    // https://drafts.csswg.org/selectors-4/#resource-pseudos
+    Buffering,
+    Muted,
+    Paused,
+    Playing,
+    Seeking,
+    Stalled,
+    VolumeLocked,
     // VIPER-PATCH(chrome-dom-api-pseudos): see PATCHES.md.
     // VIPER-PATCH(selector-names-hook): a pseudo-class an embedder's
     // `SelectorNames` admits beyond servo's names; upstream Servo, and
@@ -755,6 +766,14 @@ impl ToCss for NonTSPseudoClass {
             Self::UserValid => ":user-valid",
             Self::Valid => ":valid",
             Self::Visited => ":visited",
+            // VIPER-PATCH(servo-media-pseudos): the media state names.
+            Self::Buffering => ":buffering",
+            Self::Muted => ":muted",
+            Self::Paused => ":paused",
+            Self::Playing => ":playing",
+            Self::Seeking => ":seeking",
+            Self::Stalled => ":stalled",
+            Self::VolumeLocked => ":volume-locked",
             // VIPER-PATCH(chrome-dom-api-pseudos): written above.
             Self::Lang(_) | Self::Dir(_) | Self::Unmatched(_) => unreachable!(),
         })
@@ -800,6 +819,15 @@ impl NonTSPseudoClass {
             Self::UserValid => ElementState::USER_VALID,
             Self::Valid => ElementState::VALID,
             Self::Visited => ElementState::VISITED,
+            // VIPER-PATCH(servo-media-pseudos): Gecko's bits; `:playing`
+            // matches without `PAUSED` (`element_wrapper.rs`), and
+            // `:volume-locked` has none.
+            Self::Buffering => ElementState::BUFFERING,
+            Self::Muted => ElementState::MUTED,
+            Self::Paused | Self::Playing => ElementState::PAUSED,
+            Self::Seeking => ElementState::SEEKING,
+            Self::Stalled => ElementState::STALLED,
+            Self::VolumeLocked => ElementState::empty(),
             Self::CustomState(_) | Self::Lang(_) | Self::ServoNonZeroBorder => {
                 ElementState::empty()
             },
@@ -960,6 +988,14 @@ impl<'a, 'i> ::selectors::Parser<'i> for SelectorParser<'a> {
             "user-valid" => NonTSPseudoClass::UserValid,
             "valid" => NonTSPseudoClass::Valid,
             "visited" => NonTSPseudoClass::Visited,
+            // VIPER-PATCH(servo-media-pseudos): the media state names.
+            "buffering" => NonTSPseudoClass::Buffering,
+            "muted" => NonTSPseudoClass::Muted,
+            "paused" => NonTSPseudoClass::Paused,
+            "playing" => NonTSPseudoClass::Playing,
+            "seeking" => NonTSPseudoClass::Seeking,
+            "stalled" => NonTSPseudoClass::Stalled,
+            "volume-locked" => NonTSPseudoClass::VolumeLocked,
             "-moz-meter-optimum" => NonTSPseudoClass::MozMeterOptimum,
             "-moz-meter-sub-optimum" => NonTSPseudoClass::MozMeterSubOptimum,
             "-moz-meter-sub-sub-optimum" => NonTSPseudoClass::MozMeterSubSubOptimum,
@@ -1520,6 +1556,45 @@ mod chrome_dom_api_pseudos_tests {
         assert!(!parses(":dir(ltr)") && !parses("::-webkit-scrollbar"));
         assert!(!parses(":-webkit-any(p)") && !parses("::cue(b)"));
         assert!(parses(":lang(\"en\")") && parses("::slider-thumb"));
+    }
+}
+
+// VIPER-PATCH(servo-media-pseudos): the media state pseudo-classes' tests.
+#[cfg(test)]
+mod servo_media_pseudos_tests {
+    use super::{NonTSPseudoClass, SelectorParser};
+    use crate::stylesheets::UrlExtraData;
+    use cssparser::ToCss;
+    use dom::ElementState;
+
+    #[test]
+    fn servo_media_pseudos_parse_serialize_and_flag() {
+        let url = UrlExtraData::from(::url::Url::parse("about:blank").unwrap());
+        let parsed = SelectorParser::parse_author_origin_no_namespace(
+            "video:PLAYING, :Paused, :seeking, :buffering, :stalled, :muted, :volume-locked",
+            &url,
+        )
+        .unwrap();
+        let written: Vec<String> = parsed.slice().iter().map(|s| s.to_css_string()).collect();
+        let names = [
+            "video:playing", ":paused", ":seeking", ":buffering", ":stalled", ":muted",
+            ":volume-locked",
+        ];
+        assert_eq!(written, names);
+        use NonTSPseudoClass::*;
+        let flags = [
+            (Playing, ElementState::PAUSED),
+            (Paused, ElementState::PAUSED),
+            (Seeking, ElementState::SEEKING),
+            (Buffering, ElementState::BUFFERING),
+            (Stalled, ElementState::STALLED),
+            (Muted, ElementState::MUTED),
+            (VolumeLocked, ElementState::empty()),
+        ];
+        for (class, flag) in flags {
+            assert_eq!(class.state_flag(), flag, "{}", class.to_css_string());
+        }
+        assert!(VolumeLocked.needs_cache_revalidation() && !Playing.needs_cache_revalidation());
     }
 }
 
