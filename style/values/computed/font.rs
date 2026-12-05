@@ -743,8 +743,7 @@ impl Parse for SingleFontFamily {
             // every CSS-wide keyword from an unquoted family name, and CSS Cascade 5
             // adds `revert-layer` to them; upstream's list predates it, so
             // `font-family: a, revert-layer` and `font: medium revert-layer` parsed
-            // (WPT css-font-loading/fontfaceset-load-css-wide-keywords.html). Chrome
-            // rejects it as it rejects `revert`.
+            // (WPT css-font-loading/fontfaceset-load-css-wide-keywords.html).
             "revert-layer" => true,
             _ => false,
         };
