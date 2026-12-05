@@ -606,7 +606,7 @@ impl Parse for Source {
             .is_none_or(FontFaceSourceFormat::is_supported)
             || !tech_flags.is_supported()
         {
-            return Err(input.new_custom_error(StyleParseErrorKind::UnspecifiedError));
+            return Err(ParseError::custom(StyleParseErrorKind::UnspecifiedError));
         }
 
         Ok(Source::Url(UrlSource {
