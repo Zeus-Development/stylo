@@ -212,6 +212,7 @@ apart from the packaging files.
 | `cross-fade-percent-range` | `stylo`: `values/specified/image.rs`, `properties/declaration_block.rs` (its test) | Standard: CSS Images 4 gives a `cross-fade()` image a `<percentage [0,100]>`, so a literal over 100% is a parse error, as WPT `css/css-backgrounds/parsing/background-image-invalid.html` expects (`cross-fade(101% red, green)`); upstream clamped it to 100% (csswg-drafts#5333 is open). A literal over 100% is now refused; a `calc()` still clamps, at computed value, as `cross-fade-computed-value.html` asserts | `viper-style::cascade cross_fade::cross_fade_refuses_a_literal_percentage_over_100` | Candidate; draft to the owner first | Viper CSS-CROSS-FADE-PERCENT-RANGE-1 (riding FONT-FAMILY-CSS-WIDE-1's pin) | 13 / 27 |
 | `servo-media-pseudos` | `stylo`: `servo/selector_parser.rs` (with its test), `invalidation/element/element_wrapper.rs` | Standard: Selectors 4 section 10's media state pseudo-classes, `:playing`, `:paused`, `:seeking`, `:buffering`, `:stalled`, `:muted` and `:volume-locked`, which HTML matches from a media element's state; upstream parses them only in its other build mode, so a servo build refused every selector holding one. Servo builds now parse and serialize them with the element state bits `stylo_dom` already has for them (`PAUSED` for both `:playing` and `:paused`, none for `:volume-locked`), and the snapshot matching of Stylo's invalidation, which tells `:playing` from `:paused` by the element's earlier `PAUSED` bit, now runs in servo builds too. Matching the live element stays the embedder's | `viper-style::api fork_patches::servo_media_pseudos_parse_in_servo_names`, and `viper-style::cascade media_pseudos::media_pseudos_parse_match_and_invalidate` once Viper matches them | Candidate; draft to the owner first | Viper CSS-MEDIA-PSEUDOS-FORK-1 (for CSS-MEDIA-PSEUDOS-1) | 37 / 39 |
 | `font-src-supported` | `stylo`: `font_face.rs` (with its tests), `stylesheets/supports_rule.rs`; `stylo_static_prefs`: `preferences.toml`, `src/lib.rs` (its test) | Standard: CSS Fonts 4 section 4.3 drops a `src` component whose format or technology the user agent does not support, and makes a list with none left invalid. Upstream's servo build leaves `tech()` unparsed (`layout.css.font-tech.enabled` off), so every component with one failed, and keeps every format, so the parsed and serialized `src` held components a servo build cannot load. The preference is on, and a servo build's `src` parse drops a component whose `format()` is not `collection`, `opentype`, `truetype`, `woff`, `woff2` (or a legacy `-variations` string of the last four) or whose `tech()` names Graphite, SVG glyphs, palette selection or incremental transfer; `@supports font-format()` and `font-tech()` answer from the same sets | `viper-style::font_face_src` (each technology and format, serialized), `viper-text::aat_kerning`, and `viper-exec` `fonts::tests::src_tech` (a face per technology loads) | Candidate; draft to the owner first | Viper FONT-FACE-SRC-PARSE-1 | 80 / 131 |
+| `servo-zoom-property` | `stylo`: `properties/longhands.toml`, `properties/declaration_block.rs` (its test); `stylo_static_prefs`: `preferences.toml`, `src/lib.rs` (its test) | Standard: CSS Viewport 1 section 3 defines `zoom` for every user agent, and upstream's servo build already computes it (the effective zoom, absolute lengths multiplied by it, resolved values divided by it), but gated the property behind `layout.unimplemented`, which servo builds never set, so a servo build dropped every `zoom` declaration. It gets its own preference, `layout.css.zoom.enabled` (the one its other build uses), compiled on; `layout.unimplemented` still gates its other properties | `viper-style::cascade fork_patches::servo_zoom_property_computes` | Candidate; draft to the owner first | Viper CSS-ZOOM-1a | 12 / 35 |
 "Lines" counts added lines in the patched file, comments included, above
 and inside the test module. The `miri` proof is Viper's gate step `miri`, which runs
 `viper-style`'s API tests (selectors over Viper's DOM, through these thin
@@ -3624,6 +3625,42 @@ Problem, change, every spot, the Miri commands and the before/after results:
   `viper-exec`, where a face per kept technology, served a font carrying
   it, loads.
 - **Commands.** `cargo test -p stylo --features servo --lib font_src_supported`
+  and `cargo test -p stylo_static_prefs`.
+- **Upstream.** Generic, so a candidate; a draft goes to the Viper owner
+  first.
+
+## Patch `servo-zoom-property`
+
+- **Problem.** CSS Viewport 1 section 3 defines `zoom` (a number or a
+  percentage, not inherited, its effective zoom the product of the flat
+  tree ancestors' values) for every user agent. Upstream's servo build
+  compiles the whole model: the effective zoom on each style, absolute
+  lengths multiplied by it at computed-value time, `font-size` and the
+  zoom-dependent inherited lengths recomputed, and resolved values divided
+  by it. But the property sat behind `layout.unimplemented`, which servo
+  builds never set, so every `zoom` declaration was dropped. Setting that
+  preference instead would also enable about fifty properties it gates,
+  with nothing behind them. Its `enabled_in = "chrome"` means that
+  removing the gate alone would leave it parsing in user agent sheets
+  only.
+- **Change.** `zoom`'s `servo_pref` is `layout.css.zoom.enabled`, the
+  preference its other build already uses, and the servo build compiles it
+  on. A property whose preference passes is enabled in every origin, so
+  author sheets and `style` attributes parse it; `document` stays a user
+  agent sheet's value, and negative values stay invalid.
+- **Spots.** `style/properties/longhands.toml` (the entry, with the
+  reason), `stylo_static_prefs/preferences.toml`,
+  `stylo_static_prefs/src/lib.rs` (its test) and
+  `style/properties/declaration_block.rs` (the test module).
+- **Fork tests.** `zoom_parses_in_servo_builds` (numbers, percentages,
+  `normal` in any case and `calc()` parse; negatives, `reset`, `document`,
+  lengths and `auto` do not; the initial value is `1`;
+  `animation-timeline` is still gated) and `test_basic_preferences`.
+- **Viper proof.** `fork_patches::servo_zoom_property_computes` in
+  `viper-style`: the computed `zoom`, the effective zoom of nested
+  elements, a zoomed element's computed absolute length and font size,
+  and its resolved values unzoomed.
+- **Commands.** `cargo test -p stylo --features servo --lib zoom_parses`
   and `cargo test -p stylo_static_prefs`.
 - **Upstream.** Generic, so a candidate; a draft goes to the Viper owner
   first.

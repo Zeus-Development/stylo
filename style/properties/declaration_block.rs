@@ -2496,6 +2496,39 @@ mod overscroll_behavior_ungate_tests {
     }
 }
 
+// VIPER-PATCH(servo-zoom-property): the patch's fork test.
+#[cfg(test)]
+mod servo_zoom_property_tests {
+    use super::servo_scrollbars_margin_trim_tests::declared;
+    use crate::properties::longhands::zoom;
+    use crate::properties::PropertyId;
+    use style_traits::ToCss;
+
+    #[test]
+    fn zoom_parses_in_servo_builds() {
+        for (css, serialized) in [
+            ("2", "2"),
+            ("1.5", "1.5"),
+            ("200%", "200%"),
+            ("0", "0"),
+            ("0%", "0%"),
+            ("normal", "normal"),
+            ("NORMAL", "normal"),
+        ] {
+            assert_eq!(declared("zoom", css).as_deref(), Some(serialized), "{css}");
+        }
+        assert!(declared("zoom", "calc(1 + 1)").is_some());
+        // Negative values are invalid, `reset` is no value, and `document`
+        // is a user agent sheet's alone.
+        for css in ["-1", "-50%", "reset", "document", "2px", "auto"] {
+            assert_eq!(declared("zoom", css), None, "{css}");
+        }
+        assert_eq!(zoom::get_initial_value().to_css_string(), "1");
+        // The preference `zoom` left still gates its other properties.
+        assert!(PropertyId::parse_enabled_for_all_content("animation-timeline").is_err());
+    }
+}
+
 // VIPER-PATCH(flow-start-end): the patch's fork tests.
 #[cfg(test)]
 mod flow_start_end_tests {

@@ -30,4 +30,6 @@ fn test_basic_preferences() {
     assert!(pref!("layout.css.cross-fade.enabled"));
     // VIPER-PATCH(font-src-supported): `tech()` parses.
     assert!(pref!("layout.css.font-tech.enabled"));
+    // VIPER-PATCH(servo-zoom-property): `zoom` parses.
+    assert!(pref!("layout.css.zoom.enabled"));
 }

@@ -2826,7 +2826,13 @@ initial = "computed::box_::Zoom::ONE"
 struct = "box"
 spec = "Non-standard (https://github.com/atanassov/css-zoom/ is the closest)"
 gecko_pref = "layout.css.zoom.enabled"
-servo_pref = "layout.unimplemented"
+# VIPER-PATCH(servo-zoom-property): CSS Viewport 1 section 3 defines `zoom`
+# for every user agent, and upstream's servo builds already compute it (the
+# effective zoom, zoomed absolute lengths, unzoomed resolved values), but
+# gated it behind `layout.unimplemented`, which also gates about fifty
+# properties with nothing behind them. It gets its own preference, the one
+# its other build uses, so it alone can be enabled.
+servo_pref = "layout.css.zoom.enabled"
 affects = "layout"
 enabled_in = "chrome"
 

@@ -83,6 +83,11 @@
 "layout.css.tree-counting-functions.enabled" = false
 "layout.css.webkit-fill-available.all-size-properties.enabled" = true
 "layout.css.webkit-fill-available.enabled" = true
+# VIPER-PATCH(servo-zoom-property): CSS `zoom` (CSS Viewport 1 section 3)
+# parses in author style sheets, as in every engine that ships it; upstream's
+# servo build gated it behind `layout.unimplemented`. Proof: Viper's
+# `fork_patches::servo_zoom_property_computes`.
+"layout.css.zoom.enabled" = true
 "layout.flexbox.balance" = false
 # VIPER-PATCH(chrome-prefs): Chrome match. Chrome 154 accepts
 # `display: grid` and `inline-grid`; upstream's servo default refuses them.
