@@ -2986,6 +2986,8 @@ mod cross_fade_serialize_tests {
         ] {
             assert_eq!(declared("background-image", css), None, "{css}");
         }
+    }
+}
 
 // VIPER-PATCH(font-family-css-wide): the patch's fork test.
 #[cfg(test)]
