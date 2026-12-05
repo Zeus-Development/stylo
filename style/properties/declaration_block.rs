@@ -3035,3 +3035,30 @@ mod font_family_css_wide_tests {
         );
     }
 }
+
+// VIPER-PATCH(cross-fade-percent-range): the patch's fork test.
+#[cfg(test)]
+mod cross_fade_percent_range_tests {
+    use super::servo_scrollbars_margin_trim_tests::declared;
+
+    #[test]
+    fn cross_fade_refuses_a_literal_percentage_over_100() {
+        for css in [
+            "cross-fade(101% red, green)",
+            "cross-fade(red 100.5%, green)",
+            "cross-fade(red, 200% green)",
+        ] {
+            assert_eq!(declared("background-image", css), None, "{css}");
+        }
+        for (css, serialized) in [
+            ("cross-fade(100% red, green)", "cross-fade(red 100%, green)"),
+            ("cross-fade(0% red, green)", "cross-fade(red 0%, green)"),
+        ] {
+            let found = declared("background-image", css);
+            assert_eq!(found.as_deref(), Some(serialized), "{css}");
+        }
+        // A `calc()` over 100% still parses; it clamps at computed value.
+        let css = "cross-fade(calc(150%) red, green)";
+        assert!(declared("background-image", css).is_some(), "{css}");
+    }
+}

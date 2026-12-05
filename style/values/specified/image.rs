@@ -337,7 +337,19 @@ impl CrossFadeElement {
         // this behavior follows the specification is still being discussed.
         // See: <https://github.com/w3c/csswg-drafts/issues/5333>
         let mut p = input
-            .try_parse(|input| Percentage::parse_non_negative(context, input))
+            .try_parse(|input| {
+                let p = Percentage::parse_non_negative(context, input)?;
+                // VIPER-PATCH(cross-fade-percent-range): CSS Images 4 gives
+                // `<cf-image>` a `<percentage [0,100]>`, so a literal over 100%
+                // is a parse error (WPT css-backgrounds/parsing/
+                // background-image-invalid.html, `cross-fade(101% red, green)`);
+                // upstream clamped it. A `calc()` still clamps, at computed
+                // value, as the computed-value test asserts.
+                if p.get().is_some_and(|fraction| fraction > 1.) {
+                    return Err(ParseError::custom(StyleParseErrorKind::UnspecifiedError));
+                }
+                Ok(p)
+            })
             .ok()?;
         p.clamp_to_hundred();
         Some(p)

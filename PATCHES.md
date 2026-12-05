@@ -209,6 +209,7 @@ apart from the packaging files.
 | `cross-fade` | `stylo_static_prefs`: `preferences.toml`, `src/lib.rs` (its test) | Standard: CSS Images 4's `cross-fade()` (section 2.6) mixes images and colours by their percentages wherever an image is expected; upstream parses and computes it behind `layout.css.cross-fade.enabled`, off in servo builds, so a declaration holding it was dropped. The preference is on; the parse and the computed value are upstream's, unchanged | `viper-style::cascade cross_fade::cross_fade_parses_and_computes` | Candidate; draft to the owner first | Viper CSS-CROSS-FADE-FORK-1 | 5 / 2 |
 | `cross-fade-serialize` | `stylo`: `values/generics/image.rs`, `properties/declaration_block.rs` (its tests) | Standard: CSS Images 4's `<cf-image>` is `[ <image> \| <color> ] && <percentage [0,100]>?`, so its canonical order writes the image before its percentage, as upstream WPT's `css/css-images/cross-fade-computed-value.html` asserts; upstream derived the serializer from the fields' order, the percentage first (`cross-fade(30% red, white)`). The element's `ToCss` is written by hand, the image then the percentage when one was given; the parse, which takes either order, is unchanged | `viper-style::cascade cross_fade::cross_fade_serializes_each_image_before_its_percentage` | Candidate; draft to the owner first | Viper CSS-CROSS-FADE-FORK-1 | 24 / 45 |
 | `font-family-css-wide` | `stylo`: `values/computed/font.rs`, `properties/declaration_block.rs` (its tests) | Standard: CSS Fonts 4 section 2.1 excludes every CSS-wide keyword, and `default`, from an unquoted family name; upstream's list predates CSS Cascade 5's `revert-layer`, so `font-family: a, revert-layer` and the `font` value `medium revert-layer` parsed with a family named `revert-layer` (WPT `css/css-font-loading/fontfaceset-load-css-wide-keywords.html`, which Chrome passes). `revert-layer` now joins the reserved words: alone it is no family name, quoted or followed by more words it is one, as for upstream's other reserved words | `viper-style::cascade font_family_css_wide::css_wide_keywords_and_default_are_no_unquoted_family_name`, and the WPT test above in a document and a worker | Candidate; draft to the owner first | Viper FONT-FAMILY-CSS-WIDE-1 | 7 / 47 |
+| `cross-fade-percent-range` | `stylo`: `values/specified/image.rs`, `properties/declaration_block.rs` (its test) | Standard: CSS Images 4 gives a `cross-fade()` image a `<percentage [0,100]>`, so a literal over 100% is a parse error, as WPT `css/css-backgrounds/parsing/background-image-invalid.html` expects (`cross-fade(101% red, green)`); upstream clamped it to 100% (csswg-drafts#5333 is open). A literal over 100% is now refused; a `calc()` still clamps, at computed value, as `cross-fade-computed-value.html` asserts | `viper-style::cascade cross_fade::cross_fade_refuses_a_literal_percentage_over_100` | Candidate; draft to the owner first | Viper CSS-CROSS-FADE-PERCENT-RANGE-1 (riding FONT-FAMILY-CSS-WIDE-1's pin) | 13 / 27 |
 "Lines" counts added lines in the patched file, comments included, above
 and inside the test module. The `miri` proof is Viper's gate step `miri`, which runs
 `viper-style`'s API tests (selectors over Viper's DOM, through these thin
@@ -3516,6 +3517,31 @@ Problem, change, every spot, the Miri commands and the before/after results:
 - **Viper proof.**
   `font_family_css_wide::css_wide_keywords_and_default_are_no_unquoted_family_name`
   in `viper-style`, and the WPT test above in a document and a worker.
+- **Commands.** `cargo test -p stylo --features servo --lib`.
+- **Upstream.** Generic, so a candidate; a draft goes to the Viper owner
+  first.
+
+## Patch `cross-fade-percent-range`
+
+- **Problem.** CSS Images 4 writes `<cf-image> = <percentage [0,100]>? &&
+  [ <image> | <color> ]`, so `cross-fade(101% red, green)` is invalid, as
+  WPT's `css/css-backgrounds/parsing/background-image-invalid.html`
+  expects. Upstream's `CrossFadeElement::parse_percentage` clamped a
+  literal over 100% to 100%, citing csswg-drafts#5333 (still open).
+- **Change.** A literal percentage over 100% fails to parse as the
+  image's percentage, so the `cross-fade()` fails. A `calc()` percentage
+  is not refused and still clamps (`clamp_to_hundred` sets its clamping
+  mode), at computed value, as WPT's `cross-fade-computed-value.html`
+  asserts.
+- **Spots.** `style/values/specified/image.rs`
+  (`CrossFadeElement::parse_percentage`) and
+  `style/properties/declaration_block.rs` (the test module).
+- **Fork tests.** `cross_fade_refuses_a_literal_percentage_over_100`
+  (leading and trailing percentages over 100% refused, 0% and 100% kept,
+  a `calc()` over 100% still parsed).
+- **Viper proof.**
+  `cross_fade::cross_fade_refuses_a_literal_percentage_over_100` in
+  `viper-style`, and the WPT test above.
 - **Commands.** `cargo test -p stylo --features servo --lib`.
 - **Upstream.** Generic, so a candidate; a draft goes to the Viper owner
   first.
