@@ -211,6 +211,7 @@ apart from the packaging files.
 | `font-family-css-wide` | `stylo`: `values/computed/font.rs`, `properties/declaration_block.rs` (its tests) | Standard: CSS Fonts 4 section 2.1 excludes every CSS-wide keyword, and `default`, from an unquoted family name; upstream's list predates CSS Cascade 5's `revert-layer`, so `font-family: a, revert-layer` and the `font` value `medium revert-layer` parsed with a family named `revert-layer` (WPT `css/css-font-loading/fontfaceset-load-css-wide-keywords.html`). `revert-layer` now joins the reserved words: alone it is no family name, quoted or followed by more words it is one, as for upstream's other reserved words | `viper-style::cascade font_family_css_wide::css_wide_keywords_and_default_are_no_unquoted_family_name`, and the WPT test above in a document and a worker | Candidate; draft to the owner first | Viper FONT-FAMILY-CSS-WIDE-1 | 6 / 47 |
 | `cross-fade-percent-range` | `stylo`: `values/specified/image.rs`, `properties/declaration_block.rs` (its test) | Standard: CSS Images 4 gives a `cross-fade()` image a `<percentage [0,100]>`, so a literal over 100% is a parse error, as WPT `css/css-backgrounds/parsing/background-image-invalid.html` expects (`cross-fade(101% red, green)`); upstream clamped it to 100% (csswg-drafts#5333 is open). A literal over 100% is now refused; a `calc()` still clamps, at computed value, as `cross-fade-computed-value.html` asserts | `viper-style::cascade cross_fade::cross_fade_refuses_a_literal_percentage_over_100` | Candidate; draft to the owner first | Viper CSS-CROSS-FADE-PERCENT-RANGE-1 (riding FONT-FAMILY-CSS-WIDE-1's pin) | 13 / 27 |
 | `servo-media-pseudos` | `stylo`: `servo/selector_parser.rs` (with its test), `invalidation/element/element_wrapper.rs` | Standard: Selectors 4 section 10's media state pseudo-classes, `:playing`, `:paused`, `:seeking`, `:buffering`, `:stalled`, `:muted` and `:volume-locked`, which HTML matches from a media element's state; upstream parses them only in its other build mode, so a servo build refused every selector holding one. Servo builds now parse and serialize them with the element state bits `stylo_dom` already has for them (`PAUSED` for both `:playing` and `:paused`, none for `:volume-locked`), and the snapshot matching of Stylo's invalidation, which tells `:playing` from `:paused` by the element's earlier `PAUSED` bit, now runs in servo builds too. Matching the live element stays the embedder's | `viper-style::api fork_patches::servo_media_pseudos_parse_in_servo_names`, and `viper-style::cascade media_pseudos::media_pseudos_parse_match_and_invalidate` once Viper matches them | Candidate; draft to the owner first | Viper CSS-MEDIA-PSEUDOS-FORK-1 (for CSS-MEDIA-PSEUDOS-1) | 37 / 39 |
+| `font-src-supported` | `stylo`: `font_face.rs` (with its tests), `stylesheets/supports_rule.rs`; `stylo_static_prefs`: `preferences.toml`, `src/lib.rs` (its test) | Standard: CSS Fonts 4 section 4.3 drops a `src` component whose format or technology the user agent does not support, and makes a list with none left invalid. Upstream's servo build leaves `tech()` unparsed (`layout.css.font-tech.enabled` off), so every component with one failed, and keeps every format, so the parsed and serialized `src` held components a servo build cannot load. The preference is on, and a servo build's `src` parse drops a component whose `format()` is not `collection`, `opentype`, `truetype`, `woff`, `woff2` (or a legacy `-variations` string of the last four) or whose `tech()` names Graphite, SVG glyphs, palette selection or incremental transfer; `@supports font-format()` and `font-tech()` answer from the same sets | `viper-style::font_face_src` (each technology and format, serialized), `viper-text::aat_kerning`, and `viper-exec` `fonts::tests::src_tech` (a face per technology loads) | Candidate; draft to the owner first | Viper FONT-FACE-SRC-PARSE-1 | 80 / 131 |
 "Lines" counts added lines in the patched file, comments included, above
 and inside the test module. The `miri` proof is Viper's gate step `miri`, which runs
 `viper-style`'s API tests (selectors over Viper's DOM, through these thin
@@ -3581,6 +3582,49 @@ Problem, change, every spot, the Miri commands and the before/after results:
   in its `cascade` tests: matching from viper-dom's media flags, and the
   restyle after a change, `:has()` included.
 - **Commands.** `cargo test -p stylo --features servo --lib`.
+- **Upstream.** Generic, so a candidate; a draft goes to the Viper owner
+  first.
+
+## Patch `font-src-supported`
+
+- **Problem.** CSS Fonts 4 section 4.3 parses each `src` component and
+  leaves out one that fails or whose format or technology the user agent
+  does not support; a list with none left is invalid. Upstream's servo
+  build compiles `layout.css.font-tech.enabled` off, so `tech()` never
+  parsed and every component carrying one was dropped (upstream WPT's
+  `css/css-fonts/parsing/font-face-src-tech.html`), and it kept every
+  `format()`, so `format(svg)` or an unknown string stayed in the parsed
+  list and in the serialized `src`, and a `src` of nothing else was valid.
+- **Change.** The preference is on, which also lets `@supports` parse
+  `font-format()` and `font-tech()`. In servo builds,
+  `FontFaceSourceFormat::is_supported` keeps the keywords `collection`,
+  `opentype`, `truetype`, `woff` and `woff2`, the same names as strings,
+  and the legacy strings `opentype-variations`, `truetype-variations`,
+  `woff-variations` and `woff2-variations`, in any ASCII case;
+  `FontFaceSourceTechFlags::SUPPORTED` holds every technology but
+  `features-graphite`, `color-svg`, `palettes` and `incremental`.
+  `Source::parse` fails a `url()` component outside either set, so
+  `SourceList::parse` leaves it out as it leaves out a parse error, and
+  the servo `eval_font_format` and `eval_font_tech` answer from the same
+  sets instead of false. The sets are what Viper's font stack loads and
+  applies; Viper's tests hold them to its own.
+- **Spots.** `style/font_face.rs` (the two sets, `Source::parse` and the
+  test module), `style/stylesheets/supports_rule.rs` (the servo
+  evaluators), `stylo_static_prefs/preferences.toml` and
+  `stylo_static_prefs/src/lib.rs` (its test).
+- **Fork tests.** `font_src_supported_keeps_supported_technologies`,
+  `font_src_supported_drops_unsupported_components`,
+  `font_src_supported_formats` and
+  `font_src_supported_supports_conditions` in `style/font_face.rs`, and
+  `test_basic_preferences` in `stylo_static_prefs`.
+- **Viper proof.** `font_face_src` in `viper-style` (the serialized `src`
+  of each technology and format, a list with an unsupported component,
+  one with none left, and `@supports`); `aat_kerning` in `viper-text`
+  (the shaper applies a `kerx` pair); and `fonts::tests::src_tech` in
+  `viper-exec`, where a face per kept technology, served a font carrying
+  it, loads.
+- **Commands.** `cargo test -p stylo --features servo --lib font_src_supported`
+  and `cargo test -p stylo_static_prefs`.
 - **Upstream.** Generic, so a candidate; a draft goes to the Viper owner
   first.
 

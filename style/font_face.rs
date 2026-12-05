@@ -84,6 +84,21 @@ pub enum FontFaceSourceFormatKeyword {
     Unknown,
 }
 
+// VIPER-PATCH(font-src-supported): CSS Fonts 4 section 4.3 drops a `src`
+// component whose format or technology the user agent does not support,
+// which each build decides; upstream's servo build keeps every component.
+// A servo build loads OpenType, TrueType, WOFF, WOFF2 and collections.
+#[cfg(feature = "servo")]
+impl FontFaceSourceFormatKeyword {
+    /// Whether a servo build loads fonts in this format.
+    pub fn is_supported(self) -> bool {
+        matches!(
+            self,
+            Self::Collection | Self::Opentype | Self::Truetype | Self::Woff | Self::Woff2
+        )
+    }
+}
+
 /// Flags for the @font-face tech() function, indicating font technologies
 /// required by the resource.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, MallocSizeOf, PartialEq, Serialize, ToShmem)]
@@ -132,6 +147,27 @@ impl FontFaceSourceTechFlags {
             "palettes" => Self::PALETTES,
             "incremental" => Self::INCREMENTAL,
         })
+    }
+}
+
+// VIPER-PATCH(font-src-supported): the technologies a servo build renders,
+// so that a `src` component needing any other one is dropped.
+#[cfg(feature = "servo")]
+impl FontFaceSourceTechFlags {
+    /// The technologies a servo build applies: OpenType and AAT features,
+    /// variations, `COLR` glyphs and `sbix` and `CBDT` bitmaps. Not
+    /// Graphite, SVG glyphs, palette selection or incremental transfer.
+    pub const SUPPORTED: Self = Self::FEATURES_OPENTYPE
+        .union(Self::FEATURES_AAT)
+        .union(Self::COLOR_COLRV0)
+        .union(Self::COLOR_COLRV1)
+        .union(Self::COLOR_SBIX)
+        .union(Self::COLOR_CBDT)
+        .union(Self::VARIATIONS);
+
+    /// Whether a servo build supports every technology in `self`.
+    pub fn is_supported(self) -> bool {
+        Self::SUPPORTED.contains(self)
     }
 }
 
@@ -234,6 +270,28 @@ pub enum FontFaceSourceListComponent {
 pub enum FontFaceSourceFormat {
     Keyword(FontFaceSourceFormatKeyword),
     String(String),
+}
+
+// VIPER-PATCH(font-src-supported): a format string names a supported
+// format when it is a supported keyword's name, or for the legacy
+// variations strings `<format>-variations` of OpenType, TrueType, WOFF and
+// WOFF2, in any ASCII case.
+#[cfg(feature = "servo")]
+impl FontFaceSourceFormat {
+    /// Whether a servo build loads fonts in this format.
+    pub fn is_supported(&self) -> bool {
+        let text = match self {
+            Self::Keyword(keyword) => return keyword.is_supported(),
+            Self::String(text) => text.to_ascii_lowercase(),
+        };
+        match text.strip_suffix("-variations") {
+            Some(base) => matches!(base, "opentype" | "truetype" | "woff" | "woff2"),
+            None => matches!(
+                text.as_str(),
+                "collection" | "opentype" | "truetype" | "woff" | "woff2"
+            ),
+        }
+    }
 }
 
 /// A `UrlSource` represents a font-face source that has been specified with a
@@ -540,6 +598,17 @@ impl Parse for Source {
             FontFaceSourceTechFlags::empty()
         };
 
+        // VIPER-PATCH(font-src-supported): an unsupported format or
+        // technology fails the component, so the list leaves it out.
+        #[cfg(feature = "servo")]
+        if !format_hint
+            .as_ref()
+            .is_none_or(FontFaceSourceFormat::is_supported)
+            || !tech_flags.is_supported()
+        {
+            return Err(input.new_custom_error(StyleParseErrorKind::UnspecifiedError));
+        }
+
         Ok(Source::Url(UrlSource {
             url,
             format_hint,
@@ -554,5 +623,134 @@ impl ToCssWithGuard for FontFaceRule {
         dest.write_str("@font-face { ")?;
         self.descriptors.to_css(&mut CssWriter::new(dest))?;
         dest.write_char('}')
+    }
+}
+
+// VIPER-PATCH(font-src-supported): `tech()` parses, and a component whose
+// format or technology a servo build does not support is left out.
+#[cfg(all(test, feature = "servo"))]
+mod font_src_supported_tests {
+    use super::SourceList;
+    use crate::context::QuirksMode;
+    use crate::parser::{Parse, ParserContext};
+    use crate::stylesheets::supports_rule::SupportsCondition;
+    use crate::stylesheets::{CssRuleType, Origin, UrlExtraData};
+    use cssparser::Parser;
+    use style_traits::{ParsingMode, ToCss};
+
+    /// A `@font-face` parse context over `url`.
+    fn context(url: &UrlExtraData) -> ParserContext<'_> {
+        ParserContext::new(
+            Origin::Author,
+            url,
+            Some(CssRuleType::FontFace),
+            ParsingMode::DEFAULT,
+            QuirksMode::NoQuirks,
+            Default::default(),
+            None,
+            None,
+            Default::default(),
+        )
+    }
+
+    fn about_blank() -> UrlExtraData {
+        UrlExtraData::from(::url::Url::parse("about:blank").unwrap())
+    }
+
+    /// The `src` value `text` parses to, serialized, or `None` when the
+    /// whole value is invalid.
+    fn src(text: &str) -> Option<String> {
+        let url = about_blank();
+        let mut parser = Parser::new(text);
+        let list = parser.parse_entirely(|input| SourceList::parse(&context(&url), input));
+        list.ok().map(|list| list.to_css_string())
+    }
+
+    #[test]
+    fn font_src_supported_supports_conditions() {
+        let url = about_blank();
+        for (text, expected) in [
+            ("font-tech(variations)", true),
+            ("font-tech(color-COLRv1)", true),
+            ("font-tech(color-svg)", false),
+            ("font-tech(features-aat)", true),
+            ("font-tech(palettes)", false),
+            ("font-format(woff2)", true),
+            ("font-format(collection)", true),
+            ("font-format(svg)", false),
+            ("font-format(embedded-opentype)", false),
+        ] {
+            let mut parser = Parser::new(text);
+            let condition = parser.parse_entirely(SupportsCondition::parse).unwrap();
+            assert_eq!(condition.eval(&context(&url)), expected, "{text}");
+        }
+    }
+
+    #[test]
+    fn font_src_supported_keeps_supported_technologies() {
+        for tech in [
+            "features-opentype",
+            "features-aat",
+            "color-colrv0",
+            "color-colrv1",
+            "color-sbix",
+            "color-cbdt",
+            "variations",
+        ] {
+            let text = format!("url(\"a.ttf\") tech({tech})");
+            assert_eq!(src(&text).as_deref(), Some(text.as_str()), "{tech}");
+        }
+        let text = "url(\"a.ttf\") format(truetype) tech(features-opentype, variations)";
+        assert_eq!(src(text).as_deref(), Some(text));
+        let text = "url(\"a.ttf\") tech(COLOR-COLRv1)";
+        assert_eq!(
+            src(text).as_deref(),
+            Some("url(\"a.ttf\") tech(color-colrv1)")
+        );
+    }
+
+    #[test]
+    fn font_src_supported_drops_unsupported_components() {
+        for text in [
+            "url(\"a.ttf\") tech(color-svg)",
+            "url(\"a.ttf\") tech(features-graphite)",
+            "url(\"a.ttf\") tech(incremental)",
+            "url(\"a.ttf\") tech(palettes)",
+            "url(\"a.ttf\") tech(variations, color-svg)",
+            "url(\"a.ttf\") tech(xyzzy)",
+            "url(\"a.ttf\") format(svg)",
+            "url(\"a.ttf\") format(\"svg\")",
+            "url(\"a.ttf\") format(embedded-opentype)",
+            "url(\"a.ttf\") format(\"embedded-opentype\")",
+            "url(\"a.ttf\") format(\"foo\")",
+            "url(\"a.ttf\") format(\"svg-variations\")",
+            "url(\"a.ttf\") format(truetype) tech(color-svg)",
+            "url(\"a.ttf\") format(svg) tech(variations)",
+        ] {
+            assert_eq!(src(text), None, "{text}");
+        }
+        let mixed = "url(\"a.ttf\") format(\"svg\"), url(\"b.ttf\") format(\"truetype\")";
+        assert_eq!(
+            src(mixed).as_deref(),
+            Some("url(\"b.ttf\") format(\"truetype\")")
+        );
+        let mixed = "url(\"a.ttf\") tech(color-svg), local(\"F\"), url(\"b.ttf\")";
+        assert_eq!(src(mixed).as_deref(), Some("local(\"F\"), url(\"b.ttf\")"));
+    }
+
+    #[test]
+    fn font_src_supported_formats() {
+        for text in [
+            "url(\"a.ttf\") format(collection)",
+            "url(\"a.ttf\") format(opentype)",
+            "url(\"a.ttf\") format(woff2)",
+            "url(\"a.ttf\") format(\"collection\")",
+            "url(\"a.ttf\") format(\"woff\")",
+            "url(\"a.ttf\") format(\"woff2-variations\")",
+            "url(\"a.ttf\") format(\"opentype-variations\")",
+            "url(\"a.ttf\") format(\"TrueType\")",
+        ] {
+            assert_eq!(src(text).as_deref(), Some(text), "{text}");
+        }
     }
 }

@@ -30,7 +30,10 @@
 "layout.css.ellipse-corners.enabled" = false
 "layout.css.fit-content-function.enabled" = true
 "layout.css.font-palette.enabled" = false
-"layout.css.font-tech.enabled" = false
+# VIPER-PATCH(font-src-supported): CSS Fonts 4's `tech()` in a `src`
+# component, and `font-format()` and `font-tech()` in `@supports`, parse;
+# upstream's servo default leaves them out.
+"layout.css.font-tech.enabled" = true
 "layout.css.grid-template-masonry-value.enabled" = false
 # VIPER-PATCH(chrome-prefs): Chrome match. Chrome 154 parses `subgrid` in
 # `grid-template-columns` and `grid-template-rows`; upstream's servo default

@@ -243,14 +243,17 @@ fn eval_font_tech(flag: &FontFaceSourceTechFlags) -> bool {
     unsafe { bindings::Gecko_IsFontTechSupported(*flag) }
 }
 
+// VIPER-PATCH(font-src-supported): `font-format()` and `font-tech()` are
+// true for what a servo build's `src` parse keeps; upstream answers false.
 #[cfg(feature = "servo")]
-fn eval_font_format(_: &FontFaceSourceFormatKeyword) -> bool {
-    false
+fn eval_font_format(kw: &FontFaceSourceFormatKeyword) -> bool {
+    kw.is_supported()
 }
 
+// VIPER-PATCH(font-src-supported): as `eval_font_format`.
 #[cfg(feature = "servo")]
-fn eval_font_tech(_: &FontFaceSourceTechFlags) -> bool {
-    false
+fn eval_font_tech(flag: &FontFaceSourceTechFlags) -> bool {
+    flag.is_supported()
 }
 
 /// supports_condition | declaration

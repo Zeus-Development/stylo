@@ -28,4 +28,6 @@ fn test_basic_preferences() {
     assert!(pref!("layout.css.light-dark.images.enabled"));
     // VIPER-PATCH(cross-fade): `cross-fade()` images parse.
     assert!(pref!("layout.css.cross-fade.enabled"));
+    // VIPER-PATCH(font-src-supported): `tech()` parses.
+    assert!(pref!("layout.css.font-tech.enabled"));
 }
