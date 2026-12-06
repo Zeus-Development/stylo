@@ -400,13 +400,15 @@ spec = "https://drafts.csswg.org/css-backgrounds-4/#the-background-position"
 sub_properties = ["mask-mode", "mask-repeat", "mask-clip", "mask-origin", "mask-composite", "mask-position-x", "mask-position-y", "mask-size", "mask-image"]
 spec = "https://drafts.fxtf.org/css-masking/#propdef-mask"
 extra_prefixes = ["webkit"]
-servo_pref = "layout.unimplemented"
+# VIPER-PATCH(servo-css-masking): parsed in servo builds, a shorthand of
+# the CSS Masking 1 longhands this patch ungates.
 
 [mask-position]
 sub_properties = ["mask-position-x", "mask-position-y"]
 spec = "https://drafts.csswg.org/css-masks-4/#the-mask-position"
 extra_prefixes = ["webkit"]
-servo_pref = "layout.unimplemented"
+# VIPER-PATCH(servo-css-masking): parsed in servo builds, a shorthand of
+# the CSS Masking 1 longhands this patch ungates.
 
 [border-radius]
 sub_properties = ["border-top-left-radius", "border-top-right-radius", "border-bottom-right-radius", "border-bottom-left-radius"]

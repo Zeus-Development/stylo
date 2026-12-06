@@ -213,6 +213,7 @@ apart from the packaging files.
 | `servo-media-pseudos` | `stylo`: `servo/selector_parser.rs` (with its test), `invalidation/element/element_wrapper.rs` | Standard: Selectors 4 section 10's media state pseudo-classes, `:playing`, `:paused`, `:seeking`, `:buffering`, `:stalled`, `:muted` and `:volume-locked`, which HTML matches from a media element's state; upstream parses them only in its other build mode, so a servo build refused every selector holding one. Servo builds now parse and serialize them with the element state bits `stylo_dom` already has for them (`PAUSED` for both `:playing` and `:paused`, none for `:volume-locked`), and the snapshot matching of Stylo's invalidation, which tells `:playing` from `:paused` by the element's earlier `PAUSED` bit, now runs in servo builds too. Matching the live element stays the embedder's | `viper-style::api fork_patches::servo_media_pseudos_parse_in_servo_names`, and `viper-style::cascade media_pseudos::media_pseudos_parse_match_and_invalidate` once Viper matches them | Candidate; draft to the owner first | Viper CSS-MEDIA-PSEUDOS-FORK-1 (for CSS-MEDIA-PSEUDOS-1) | 37 / 39 |
 | `font-src-supported` | `stylo`: `font_face.rs` (with its tests), `stylesheets/supports_rule.rs`; `stylo_static_prefs`: `preferences.toml`, `src/lib.rs` (its test) | Standard: CSS Fonts 4 section 4.3 drops a `src` component whose format or technology the user agent does not support, and makes a list with none left invalid. Upstream's servo build leaves `tech()` unparsed (`layout.css.font-tech.enabled` off), so every component with one failed, and keeps every format, so the parsed and serialized `src` held components a servo build cannot load. The preference is on, and a servo build's `src` parse drops a component whose `format()` is not `collection`, `opentype`, `truetype`, `woff`, `woff2` (or a legacy `-variations` string of the last four) or whose `tech()` names Graphite, SVG glyphs, palette selection or incremental transfer; `@supports font-format()` and `font-tech()` answer from the same sets | `viper-style::font_face_src` (each technology and format, serialized), `viper-text::aat_kerning`, and `viper-exec` `fonts::tests::src_tech` (a face per technology loads) | Candidate; draft to the owner first | Viper FONT-FACE-SRC-PARSE-1 | 80 / 131 |
 | `servo-zoom-property` | `stylo`: `properties/longhands.toml`, `properties/declaration_block.rs` (its test); `stylo_static_prefs`: `preferences.toml`, `src/lib.rs` (its test) | Standard: CSS Viewport 1 section 3 defines `zoom` for every user agent, and upstream's servo build already computes it (the effective zoom, absolute lengths multiplied by it, resolved values divided by it), but gated the property behind `layout.unimplemented`, which servo builds never set, so a servo build dropped every `zoom` declaration. It gets its own preference, `layout.css.zoom.enabled` (the one its other build uses), compiled on; `layout.unimplemented` still gates its other properties | `viper-style::cascade fork_patches::servo_zoom_property_computes` | Candidate; draft to the owner first | Viper CSS-ZOOM-1a | 12 / 35 |
+| `servo-css-masking` | `stylo`: `properties/longhands.toml`, `properties/shorthands.toml`, `properties/declaration_block.rs` (its test) | Standard: CSS Masking 1's `mask-image`, `mask-mode`, `mask-repeat`, `mask-position` (`mask-position-x` and `-y`), `mask-clip`, `mask-origin`, `mask-size`, `mask-composite` and `mask-type` and the `mask` shorthand, with the Compatibility Standard's `-webkit-` legacy name aliases (section 3.4.1), sat behind upstream's `layout.unimplemented` preference, which servo builds never set, so an author's `mask-image` was dropped, its image never fetched and the box painted unmasked; the gate goes for this family alone (the preference still gates 34 other entries), and they parse and compute in servo builds with upstream's values. Painting a mask stays the embedder's; the embedder may refuse spellings no specification defines (Viper's Basic refuses the unprefixed `mask-position-x` and `-y`) | `viper-style::cascade fork_patches::servo_css_masking` | Candidate; draft to the owner first | Viper STY-FORK-MASK-1 | 44 / 49 |
 "Lines" counts added lines in the patched file, comments included, above
 and inside the test module. The `miri` proof is Viper's gate step `miri`, which runs
 `viper-style`'s API tests (selectors over Viper's DOM, through these thin
@@ -3670,6 +3671,39 @@ Problem, change, every spot, the Miri commands and the before/after results:
   and its resolved values unzoomed.
 - **Commands.** `cargo test -p stylo --features servo --lib zoom_parses`
   and `cargo test -p stylo_static_prefs`.
+- **Upstream.** Generic, so a candidate; a draft goes to the Viper owner
+  first.
+
+## Patch `servo-css-masking`
+
+- **Problem.** CSS Masking 1 defines `mask-image`, `mask-mode`,
+  `mask-repeat`, `mask-position`, `mask-clip`, `mask-origin`,
+  `mask-size`, `mask-composite`, `mask-type` and the `mask` shorthand for
+  every user agent, and the Compatibility Standard (section 3.4.1) their
+  `-webkit-` names as legacy name aliases. Upstream builds them in servo
+  builds behind its `layout.unimplemented` preference, which servo builds
+  never set, so a servo build dropped every declaration of them: a page's
+  icons drawn as `mask-image` over a background colour had no image to
+  fetch, and an embedder could neither load nor paint a mask. Setting the
+  preference instead would enable 34 other entries it gates.
+- **Change.** The `servo_pref` line of the ten longhands and of the
+  `mask` and `mask-position` shorthands goes; nothing else changes. The
+  values parse and compute as upstream's (`mask-image` keeps its
+  anonymous-CORS URL parse), and the `-webkit-` aliases are upstream's
+  (`mask-mode` and `mask-type` have none).
+- **Spots.** `style/properties/longhands.toml` and
+  `style/properties/shorthands.toml` (the entries, with the reason) and
+  `style/properties/declaration_block.rs` (the test module).
+- **Fork tests.** `css_masking_parses_in_servo_builds`: each longhand
+  parses and serializes a value of its own, the `-webkit-` aliases parse
+  theirs, both shorthands parse, `mask-composite` refuses WebKit's
+  `source-over`, and `-webkit-mask-mode` and `-webkit-mask-type` are no
+  names.
+- **Viper proof.** `fork_patches::servo_css_masking`: the longhands and
+  the shorthand compute, are not inherited, and `getComputedStyle` lists
+  them; Basic's unknown names (the unprefixed `mask-position-x` and `-y`)
+  stay dropped.
+- **Commands.** `cargo test -p stylo --features servo --lib servo_css_masking`.
 - **Upstream.** Generic, so a candidate; a draft goes to the Viper owner
   first.
 

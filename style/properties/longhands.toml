@@ -2459,7 +2459,10 @@ affects = "layout"
 type = "Image"
 initial = "computed::Image::None"
 struct = "svg"
-servo_pref = "layout.unimplemented"
+# VIPER-PATCH(servo-css-masking): parsed and computed in servo builds, a
+# standard CSS Masking 1 longhand that upstream gates behind the servo
+# preference `layout.unimplemented`; only this family is ungated. Painting
+# is the embedder's.
 parse_method = "parse_with_cors_anonymous"
 spec = "https://drafts.fxtf.org/css-masking-1/#propdef-mask-image"
 vector = {}
@@ -2471,7 +2474,10 @@ affects = "paint"
 type = "position::HorizontalPosition"
 initial = "computed::LengthPercentage::zero_percent()"
 struct = "svg"
-servo_pref = "layout.unimplemented"
+# VIPER-PATCH(servo-css-masking): parsed and computed in servo builds, a
+# standard CSS Masking 1 longhand that upstream gates behind the servo
+# preference `layout.unimplemented`; only this family is ungated. Painting
+# is the embedder's.
 extra_prefixes = ["webkit"]
 spec = "https://drafts.fxtf.org/css-masking-1/#propdef-mask-position"
 vector = { animation_type = "repeatable_list" }
@@ -2481,7 +2487,10 @@ affects = "paint"
 type = "position::VerticalPosition"
 initial = "computed::LengthPercentage::zero_percent()"
 struct = "svg"
-servo_pref = "layout.unimplemented"
+# VIPER-PATCH(servo-css-masking): parsed and computed in servo builds, a
+# standard CSS Masking 1 longhand that upstream gates behind the servo
+# preference `layout.unimplemented`; only this family is ungated. Painting
+# is the embedder's.
 extra_prefixes = ["webkit"]
 spec = "https://drafts.fxtf.org/css-masking-1/#propdef-mask-position"
 vector = { animation_type = "repeatable_list" }
@@ -2491,7 +2500,10 @@ affects = "paint"
 type = "BackgroundRepeat"
 initial = "computed::BackgroundRepeat::repeat()"
 struct = "svg"
-servo_pref = "layout.unimplemented"
+# VIPER-PATCH(servo-css-masking): parsed and computed in servo builds, a
+# standard CSS Masking 1 longhand that upstream gates behind the servo
+# preference `layout.unimplemented`; only this family is ungated. Painting
+# is the embedder's.
 extra_prefixes = ["webkit"]
 animation_type = "discrete"
 spec = "https://drafts.fxtf.org/css-masking-1/#propdef-mask-repeat"
@@ -2502,7 +2514,10 @@ affects = "paint"
 type = "background::BackgroundSize"
 initial = "computed::BackgroundSize::auto()"
 struct = "svg"
-servo_pref = "layout.unimplemented"
+# VIPER-PATCH(servo-css-masking): parsed and computed in servo builds, a
+# standard CSS Masking 1 longhand that upstream gates behind the servo
+# preference `layout.unimplemented`; only this family is ungated. Painting
+# is the embedder's.
 extra_prefixes = ["webkit"]
 spec = "https://drafts.fxtf.org/css-masking-1/#propdef-mask-size"
 vector = { animation_type = "repeatable_list" }
@@ -4204,7 +4219,10 @@ keyword = { values = ["fill", "contain", "cover", "none", "scale-down"] }
 
 [mask-type]
 struct = "svg"
-servo_pref = "layout.unimplemented"
+# VIPER-PATCH(servo-css-masking): parsed and computed in servo builds, a
+# standard CSS Masking 1 longhand that upstream gates behind the servo
+# preference `layout.unimplemented`; only this family is ungated. Painting
+# is the embedder's.
 spec = "https://drafts.fxtf.org/css-masking-1/#propdef-mask-type"
 animation_type = "discrete"
 affects = "paint"
@@ -4212,7 +4230,10 @@ keyword = { values = ["luminance", "alpha"] }
 
 [mask-mode]
 struct = "svg"
-servo_pref = "layout.unimplemented"
+# VIPER-PATCH(servo-css-masking): parsed and computed in servo builds, a
+# standard CSS Masking 1 longhand that upstream gates behind the servo
+# preference `layout.unimplemented`; only this family is ungated. Painting
+# is the embedder's.
 spec = "https://drafts.fxtf.org/css-masking-1/#propdef-mask-mode"
 animation_type = "discrete"
 affects = "paint"
@@ -4224,7 +4245,10 @@ type = "BackgroundClip"
 initial = "computed::BackgroundClip::BorderBox"
 parse_method = "parse_for_mask"
 struct = "svg"
-servo_pref = "layout.unimplemented"
+# VIPER-PATCH(servo-css-masking): parsed and computed in servo builds, a
+# standard CSS Masking 1 longhand that upstream gates behind the servo
+# preference `layout.unimplemented`; only this family is ungated. Painting
+# is the embedder's.
 spec = "https://drafts.fxtf.org/css-masking-1/#propdef-mask-clip"
 animation_type = "discrete"
 affects = "paint"
@@ -4233,7 +4257,10 @@ extra_prefixes = ["webkit"]
 
 [mask-origin]
 struct = "svg"
-servo_pref = "layout.unimplemented"
+# VIPER-PATCH(servo-css-masking): parsed and computed in servo builds, a
+# standard CSS Masking 1 longhand that upstream gates behind the servo
+# preference `layout.unimplemented`; only this family is ungated. Painting
+# is the embedder's.
 spec = "https://drafts.fxtf.org/css-masking-1/#propdef-mask-origin"
 animation_type = "discrete"
 affects = "paint"
@@ -4243,7 +4270,10 @@ keyword = { values = ["border-box", "content-box", "padding-box"], extra_gecko_v
 
 [mask-composite]
 struct = "svg"
-servo_pref = "layout.unimplemented"
+# VIPER-PATCH(servo-css-masking): parsed and computed in servo builds, a
+# standard CSS Masking 1 longhand that upstream gates behind the servo
+# preference `layout.unimplemented`; only this family is ungated. Painting
+# is the embedder's.
 spec = "https://drafts.fxtf.org/css-masking-1/#propdef-mask-composite"
 animation_type = "discrete"
 affects = "paint"

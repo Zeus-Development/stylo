@@ -2496,6 +2496,55 @@ mod overscroll_behavior_ungate_tests {
     }
 }
 
+// VIPER-PATCH(servo-css-masking): the patch's fork test.
+#[cfg(test)]
+mod servo_css_masking_tests {
+    use super::servo_scrollbars_margin_trim_tests::declared;
+    use crate::properties::PropertyId;
+
+    #[test]
+    fn css_masking_parses_in_servo_builds() {
+        let cases = [
+            ("mask-mode", "alpha, luminance"),
+            ("mask-repeat", "no-repeat"),
+            ("mask-size", "contain"),
+            ("mask-clip", "content-box"),
+            ("mask-origin", "padding-box"),
+            ("mask-composite", "subtract"),
+            ("mask-type", "alpha"),
+            ("mask-image", "none"),
+        ];
+        for (name, value) in cases {
+            assert_eq!(declared(name, value).as_deref(), Some(value), "{name}");
+        }
+        for name in ["mask-image", "-webkit-mask-image"] {
+            assert!(declared(name, "url(m.svg)").is_some(), "{name}");
+        }
+        let prefixed = [
+            ("-webkit-mask-size", "contain"),
+            ("-webkit-mask-repeat", "no-repeat"),
+            ("-webkit-mask-composite", "add"),
+            ("-webkit-mask-position-x", "10px"),
+        ];
+        for (name, value) in prefixed {
+            assert_eq!(declared(name, value).as_deref(), Some(value), "{name}");
+        }
+        for name in ["mask", "-webkit-mask"] {
+            let value = "url(m.svg) no-repeat center / contain";
+            assert!(declared(name, value).is_some(), "{name}");
+        }
+        for name in ["mask-position", "-webkit-mask-position"] {
+            assert!(declared(name, "center").is_some(), "{name}");
+        }
+        assert_eq!(declared("mask-composite", "source-over"), None);
+        assert_eq!(declared("mask-type", "match-source"), None);
+        // Neither has a prefixed alias.
+        for name in ["-webkit-mask-mode", "-webkit-mask-type"] {
+            assert!(PropertyId::parse_enabled_for_all_content(name).is_err(), "{name}");
+        }
+    }
+}
+
 // VIPER-PATCH(servo-zoom-property): the patch's fork test.
 #[cfg(test)]
 mod servo_zoom_property_tests {
