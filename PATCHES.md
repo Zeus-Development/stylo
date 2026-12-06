@@ -3086,7 +3086,15 @@ Problem, change, every spot, the Miri commands and the before/after results:
   included cascade flags (`@starting-style`), the same matching flags, and
   an old style that read no font metrics, container size, tree-counting
   function or `attr()`. An eager pseudo-element keeps its old style under
-  the same conditions once the primary style was kept. Other style kinds
+  the same conditions once the primary style was kept. A kept primary style
+  keeps the element's `PRIMARY_STYLE_REUSED_VIA_RULE_NODE`
+  (`OldStyles::reused_via_rule_node`): a style reused through another
+  element's rule node stays marked so, and the sharing cache, which reads
+  the flag, keeps refusing cousins whose parents hold one style `Arc` but
+  other classes or ids (`sharing::checks::parents_allow_sharing`). Until
+  Viper's STYLE-INCREMENTAL-STALE-1 the kept style cleared it, and such
+  cousins shared each other's ancestor-dependent matches after an
+  incremental restyle. Other style kinds
   never ask: after-change and `@starting-style` cascades, position-try
   fallbacks, lazy pseudo-elements and styles computed on demand. A
   thread-local count (`take_kept`) gives the embedder the number kept. The

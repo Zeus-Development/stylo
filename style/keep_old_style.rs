@@ -93,6 +93,13 @@ impl Outcome {
 pub struct OldStyles {
     pub(crate) primary: Arc<ComputedValues>,
     pub(crate) pseudos: EagerPseudoStyles,
+    /// Whether `primary` is another element's style, reused through its rule
+    /// node (`ElementDataFlags::PRIMARY_STYLE_REUSED_VIA_RULE_NODE`): a kept
+    /// style stays so. The flag keeps the sharing cache from sharing across
+    /// cousins whose parents hold one style `Arc` but other classes or ids
+    /// (`sharing::checks::parents_allow_sharing`); a kept style without it
+    /// would let two such parents' children share each other's matches.
+    pub(crate) reused_via_rule_node: bool,
 }
 
 impl OldStyles {
@@ -118,6 +125,9 @@ impl OldStyles {
         Some(Self {
             primary: primary.clone(),
             pseudos: data.styles.pseudos.clone(),
+            reused_via_rule_node: data
+                .flags
+                .contains(ElementDataFlags::PRIMARY_STYLE_REUSED_VIA_RULE_NODE),
         })
     }
 

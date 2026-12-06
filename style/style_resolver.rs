@@ -321,12 +321,15 @@ where
         parent_style: Option<&ComputedValues>,
         layout_parent_style: Option<&ComputedValues>,
     ) -> PrimaryStyle {
-        // VIPER-PATCH(keep-old-style): the element's own old style first.
+        // VIPER-PATCH(keep-old-style): the element's own old style first,
+        // reused through a rule node if it was: the flag guards cousin
+        // sharing (`crate::keep_old_style::OldStyles::reused_via_rule_node`).
         #[cfg(feature = "servo")]
         if let Some(old) = self.kept_primary(&inputs) {
+            let reused_via_rule_node = self.keep.as_ref().is_some_and(|k| k.reused_via_rule_node);
             return PrimaryStyle {
                 style: ResolvedStyle(old),
-                reused_via_rule_node: false,
+                reused_via_rule_node,
             };
         }
 
