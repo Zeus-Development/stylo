@@ -27,7 +27,7 @@ use crate::values::specified::position::PositionTryFallbacksItem;
 use crate::values::AtomIdent;
 use crate::Atom;
 use crate::LocalName as SelectorLocalName;
-use selectors::parser::{Component, LocalName, Selector};
+use selectors::parser::{Combinator, Component, LocalName, Selector};
 
 /// The kind of change that happened for a given rule.
 #[repr(u32)]
@@ -50,7 +50,8 @@ pub enum RuleChangeKind {
 /// need to be restyled. Whether it represents a whole subtree or just a single
 /// element is determined by the given InvalidationKind in
 /// StylesheetInvalidationSet's maps.
-#[derive(Debug, Eq, Hash, MallocSizeOf, PartialEq)]
+// VIPER-PATCH(sheet-ancestor-subject): `Clone`, for the pairs' subject keys.
+#[derive(Clone, Debug, Eq, Hash, MallocSizeOf, PartialEq)]
 enum Invalidation {
     /// An element with a given id.
     ID(AtomIdent),
@@ -110,6 +111,11 @@ impl InvalidationKind {
 #[derive(Debug, Default, MallocSizeOf)]
 pub struct StylesheetInvalidationSet {
     buckets: SimpleBucketsMap<InvalidationKind>,
+    /// VIPER-PATCH(sheet-ancestor-subject): the subject keys of selectors
+    /// with an ancestor key too, by that ancestor key. An element carrying a
+    /// subject key restyles only below one carrying its ancestor key, where
+    /// upstream restyled the ancestor key's whole subtree.
+    pairs: SimpleBucketsMap<Vec<Invalidation>>,
     style_fully_invalid: bool,
     /// The difference between the old and new cascade data, incrementally collected until flush()
     /// returns it.
@@ -126,6 +132,7 @@ impl StylesheetInvalidationSet {
     pub fn invalidate_fully(&mut self) {
         debug!("StylesheetInvalidationSet::invalidate_fully");
         self.buckets.clear();
+        self.pairs.clear(); // VIPER-PATCH(sheet-ancestor-subject)
         self.style_fully_invalid = true;
     }
 
@@ -188,6 +195,7 @@ impl StylesheetInvalidationSet {
     pub fn is_empty(&self) -> bool {
         !self.style_fully_invalid
             && self.buckets.is_empty()
+            && self.pairs.is_empty() // VIPER-PATCH(sheet-ancestor-subject)
             && self.cascade_data_difference.is_empty()
     }
 
@@ -271,13 +279,102 @@ impl StylesheetInvalidationSet {
             }
         }
 
-        if self.buckets.is_empty() {
+        // VIPER-PATCH(sheet-ancestor-subject): the pairs too, and the
+        // subject keys active below the elements carrying their ancestor keys.
+        if self.buckets.is_empty() && self.pairs.is_empty() {
             debug!("process_invalidations: empty invalidation set");
             return false;
         }
 
         let quirks_mode = root.as_node().owner_doc().quirks_mode();
-        self.process_invalidations_in_subtree(root, snapshots, quirks_mode)
+        let mut active = SimpleBucketsMap::default();
+        self.process_invalidations_in_subtree(root, snapshots, quirks_mode, &mut active)
+    }
+
+    /// VIPER-PATCH(sheet-ancestor-subject): the subject keys whose ancestor
+    /// key `element` carries, now or in its `snapshot`.
+    fn subjects_below<E: TElement>(
+        &self,
+        element: E,
+        snapshot: Option<&Snapshot>,
+        quirks_mode: QuirksMode,
+    ) -> Vec<Invalidation> {
+        let mut found = Vec::new();
+        let mut add =
+            |keys: Option<&Vec<Invalidation>>| found.extend(keys.into_iter().flatten().cloned());
+        let pairs = &self.pairs;
+        element.each_class(|c| add(pairs.classes.get(c, quirks_mode)));
+        if let Some(snapshot) = snapshot.filter(|s| s.has_attrs()) {
+            snapshot.each_class(|c| add(pairs.classes.get(c, quirks_mode)));
+            if let Some(id) = snapshot.id_attr() {
+                add(pairs.ids.get(id, quirks_mode));
+            }
+        }
+        if let Some(id) = element.id() {
+            add(pairs.ids.get(id, quirks_mode));
+        }
+        add(pairs.local_names.get(element.local_name()));
+        found
+    }
+
+    /// VIPER-PATCH(sheet-ancestor-subject): whether `element` carries, now
+    /// or in its `snapshot`, a subject key active above it.
+    fn carries_active<E: TElement>(
+        active: &SimpleBucketsMap<u32>,
+        element: E,
+        snapshot: Option<&Snapshot>,
+        quirks_mode: QuirksMode,
+    ) -> bool {
+        let on = |n: Option<&u32>| n.is_some_and(|n| *n > 0);
+        let mut hit = on(active.local_names.get(element.local_name()));
+        element.each_class(|c| hit |= on(active.classes.get(c, quirks_mode)));
+        hit |= element
+            .id()
+            .is_some_and(|id| on(active.ids.get(id, quirks_mode)));
+        if let Some(snapshot) = snapshot.filter(|s| s.has_attrs()) {
+            snapshot.each_class(|c| hit |= on(active.classes.get(c, quirks_mode)));
+            hit |= snapshot
+                .id_attr()
+                .is_some_and(|id| on(active.ids.get(id, quirks_mode)));
+        }
+        hit
+    }
+
+    /// VIPER-PATCH(sheet-ancestor-subject): counts the subject key `key` in
+    /// or out of `active`; false when it could not be counted in.
+    fn count(
+        active: &mut SimpleBucketsMap<u32>,
+        key: &Invalidation,
+        quirks_mode: QuirksMode,
+        add: bool,
+    ) -> bool {
+        let step = |n: &mut u32| {
+            if add {
+                *n += 1
+            } else {
+                *n = n.saturating_sub(1)
+            }
+        };
+        match key {
+            Invalidation::ID(i) => match active.ids.try_entry(i.0.clone(), quirks_mode) {
+                Ok(entry) => step(entry.or_insert(0)),
+                Err(..) => return false,
+            },
+            Invalidation::Class(c) => match active.classes.try_entry(c.0.clone(), quirks_mode) {
+                Ok(entry) => step(entry.or_insert(0)),
+                Err(..) => return false,
+            },
+            Invalidation::LocalName { name, lower_name } => {
+                if active.local_names.try_reserve(2).is_err() {
+                    return false;
+                }
+                step(active.local_names.entry(name.clone()).or_insert(0));
+                if name != lower_name {
+                    step(active.local_names.entry(lower_name.clone()).or_insert(0));
+                }
+            },
+        }
+        true
     }
 
     /// Process style invalidations in a given subtree. This traverses the
@@ -291,6 +388,7 @@ impl StylesheetInvalidationSet {
         element: E,
         snapshots: Option<&SnapshotMap>,
         quirks_mode: QuirksMode,
+        active: &mut SimpleBucketsMap<u32>, // VIPER-PATCH(sheet-ancestor-subject)
     ) -> bool
     where
         E: TElement,
@@ -335,6 +433,28 @@ impl StylesheetInvalidationSet {
             },
         }
 
+        // VIPER-PATCH(sheet-ancestor-subject): an element carrying a subject
+        // key active above it restyles; its own ancestor keys activate their
+        // subject keys for its descendants. A key it cannot count in restyles
+        // its subtree, as upstream did.
+        if Self::carries_active(active, element, snapshot, quirks_mode) {
+            data.hint.insert(RestyleHint::RESTYLE_SELF);
+        }
+        let subjects = if self.pairs.is_empty() {
+            Vec::new()
+        } else {
+            self.subjects_below(element, snapshot, quirks_mode)
+        };
+        for (counted, key) in subjects.iter().enumerate() {
+            if !Self::count(active, key, quirks_mode, true) {
+                for key in &subjects[..counted] {
+                    Self::count(active, key, quirks_mode, false);
+                }
+                data.hint.insert(RestyleHint::restyle_subtree());
+                return true;
+            }
+        }
+
         let mut any_children_invalid = false;
 
         for child in element.traversal_children() {
@@ -344,7 +464,11 @@ impl StylesheetInvalidationSet {
             };
 
             any_children_invalid |=
-                self.process_invalidations_in_subtree(child, snapshots, quirks_mode);
+                self.process_invalidations_in_subtree(child, snapshots, quirks_mode, active);
+        }
+        // VIPER-PATCH(sheet-ancestor-subject): out of scope again.
+        for key in &subjects {
+            Self::count(active, key, quirks_mode, false);
         }
 
         if any_children_invalid {
@@ -420,6 +544,7 @@ impl StylesheetInvalidationSet {
 
         let mut scan_for_element_invalidation = true;
         let mut scan_for_subtree_invalidation = false;
+        let mut paired = true; // VIPER-PATCH(sheet-ancestor-subject)
 
         let mut iter = selector.iter();
 
@@ -434,10 +559,32 @@ impl StylesheetInvalidationSet {
             match iter.next_sequence() {
                 None => break,
                 Some(combinator) => {
+                    // VIPER-PATCH(sheet-ancestor-subject): only descendant,
+                    // child and sibling combinators may pair the keys.
+                    paired &= matches!(
+                        combinator,
+                        Combinator::Descendant
+                            | Combinator::Child
+                            | Combinator::NextSibling
+                            | Combinator::LaterSibling
+                    );
                     scan_for_subtree_invalidation = combinator.is_ancestor();
                 },
             }
             scan_for_element_invalidation = false;
+        }
+
+        // VIPER-PATCH(sheet-ancestor-subject): a subject key with an ancestor
+        // key restyles the elements carrying it below one carrying the
+        // ancestor key, not the ancestor key's whole subtree: every element
+        // the selector matches carries the subject key and has an ancestor
+        // carrying the other.
+        if let (true, Some(ancestor), Some(subject)) =
+            (paired, &subtree_invalidation, &element_invalidation)
+        {
+            if self.insert_pair(ancestor, subject.clone(), quirks_mode) {
+                return;
+            }
         }
 
         if let Some(s) = subtree_invalidation {
@@ -458,6 +605,48 @@ impl StylesheetInvalidationSet {
         // match it, so let's just bail out.
         debug!(" > Can't handle selector or OOMd, marking fully invalid");
         self.invalidate_fully()
+    }
+
+    /// VIPER-PATCH(sheet-ancestor-subject): files `subject` under
+    /// `ancestor`'s key in the pairs; false when out of memory.
+    fn insert_pair(
+        &mut self,
+        ancestor: &Invalidation,
+        subject: Invalidation,
+        quirks_mode: QuirksMode,
+    ) -> bool {
+        let keys = match ancestor {
+            Invalidation::Class(c) => {
+                match self.pairs.classes.try_entry(c.0.clone(), quirks_mode) {
+                    Ok(entry) => entry.or_default(),
+                    Err(..) => return false,
+                }
+            },
+            Invalidation::ID(i) => match self.pairs.ids.try_entry(i.0.clone(), quirks_mode) {
+                Ok(entry) => entry.or_default(),
+                Err(..) => return false,
+            },
+            Invalidation::LocalName { name, lower_name } => {
+                if self.pairs.local_names.try_reserve(2).is_err() {
+                    return false;
+                }
+                if name != lower_name {
+                    let keys = self
+                        .pairs
+                        .local_names
+                        .entry(lower_name.clone())
+                        .or_default();
+                    if !keys.contains(&subject) {
+                        keys.push(subject.clone());
+                    }
+                }
+                self.pairs.local_names.entry(name.clone()).or_default()
+            },
+        };
+        if !keys.contains(&subject) {
+            keys.push(subject);
+        }
+        true
     }
 
     fn insert_invalidation(

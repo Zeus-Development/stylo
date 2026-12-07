@@ -215,6 +215,7 @@ apart from the packaging files.
 | `servo-zoom-property` | `stylo`: `properties/longhands.toml`, `properties/declaration_block.rs` (its test); `stylo_static_prefs`: `preferences.toml`, `src/lib.rs` (its test) | Standard: CSS Viewport 1 section 3 defines `zoom` for every user agent, and upstream's servo build already computes it (the effective zoom, absolute lengths multiplied by it, resolved values divided by it), but gated the property behind `layout.unimplemented`, which servo builds never set, so a servo build dropped every `zoom` declaration. It gets its own preference, `layout.css.zoom.enabled` (the one its other build uses), compiled on; `layout.unimplemented` still gates its other properties | `viper-style::cascade fork_patches::servo_zoom_property_computes` | Candidate; draft to the owner first | Viper CSS-ZOOM-1a | 12 / 35 |
 | `servo-css-masking` | `stylo`: `properties/longhands.toml`, `properties/shorthands.toml`, `properties/declaration_block.rs` (its test) | Standard: CSS Masking 1's `mask-image`, `mask-mode`, `mask-repeat`, `mask-position` (`mask-position-x` and `-y`), `mask-clip`, `mask-origin`, `mask-size`, `mask-composite` and `mask-type` and the `mask` shorthand, with the Compatibility Standard's `-webkit-` legacy name aliases (section 3.4.1), sat behind upstream's `layout.unimplemented` preference, which servo builds never set, so an author's `mask-image` was dropped, its image never fetched and the box painted unmasked; the gate goes for this family alone (the preference still gates 34 other entries), and they parse and compute in servo builds with upstream's values. Painting a mask stays the embedder's; the embedder may refuse spellings no specification defines (Viper's Basic refuses the unprefixed `mask-position-x` and `-y`) | `viper-style::cascade fork_patches::servo_css_masking` | Candidate; draft to the owner first | Viper STY-FORK-MASK-1 | 44 / 49 |
 | `unresolved-url-equality` | `stylo`: `url/servo.rs`, `properties/declaration_block.rs` (its test) | Generic: servo builds' `CssUrl` equality compared only the resolved URL, so two `url()`s that did not resolve (relative ones parsed against a base they cannot join, which an embedder resolves later, as Viper does for `style` attributes) were always equal. Style sharing compares `style` attribute blocks by value, so siblings whose attributes differed only in such a URL shared one style: the second's image was neither fetched nor shown. Two unresolved URLs are now equal only when written alike; resolved ones compare as upstream's. Residual: equal unresolved text compares equal even if the bases differ, no worse than before | `viper-style::cascade fork_patches::unresolved_urls_keep_their_own_text` | Candidate; draft to the owner first | Viper STY-FORK-MASK-1 | 10 / 31 |
+| `sheet-ancestor-subject` | `stylo`: `invalidation/stylesheets.rs` | Performance: a sheet change's invalidation keyed a selector with an ancestor combinator on its outermost compound's id, class or tag, as a subtree invalidation, so a new rule `.news .title` restyled the whole subtree of every `.news` element (on npr.org one late sheet restyled all of `body`, about 5,000 elements, 134-158 ms, none of whose values changed). When the subject compound has an id, class or tag too and only descendant, child and sibling combinators lie between the two, the pair is kept instead: an element carrying the subject key restyles when an ancestor carries the ancestor key, each checked in the element's current state and its snapshot, which the walk tracks with a count of the subject keys active above each element. Every element the selector matches carries both, so nothing it matches is missed; a subject of no key, a pseudo-element, `::slotted()` or `::part()` between the keys, and every other case keep upstream's handling | `viper-style::cascade fork_patches::sheet_pairs` (the shapes, same-batch snapshots, CSSOM edits, what the subtree restyle covered), `cascade_properties` (ancestor-key selectors in the grammar) | Candidate; draft to the owner first | Viper STYLE-INVALIDATION-SCOPE-1 | 194 / 0 |
 "Lines" counts added lines in the patched file, comments included, above
 and inside the test module. The `miri` proof is Viper's gate step `miri`, which runs
 `viper-style`'s API tests (selectors over Viper's DOM, through these thin
@@ -3735,6 +3736,58 @@ Problem, change, every spot, the Miri commands and the before/after results:
   sibling elements whose `style` attributes differ only in a relative
   `url()` compute their own images.
 - **Commands.** `cargo test -p stylo --features servo --lib unresolved_url_equality`.
+- **Upstream.** Generic, so a candidate; a draft goes to the Viper owner
+  first.
+
+## Patch `sheet-ancestor-subject`
+
+- **Problem.** `StylesheetInvalidationSet::collect_invalidations` keys a
+  selector with an ancestor combinator on the outermost compound to the left
+  of one (an id before a class before a tag), as a subtree invalidation: each
+  element carrying that key restyles with its whole subtree. A sheet that
+  arrives late with `.news .title` therefore restyles every element below
+  `.news`, though only the `.title` elements there can match. On npr.org one
+  such sheet restyled all of `body` after `load` (about 5,000 elements, 134
+  to 158 ms per run, none of whose values changed); on Wikipedia's article
+  page about 5,600 elements before `load` (Viper STYLE-INVALIDATION-SCOPE-1,
+  #5285, measure 7484817035).
+- **Change.** When the subject compound has a key too (Stylo's order: id,
+  class, tag) and only descendant, child and sibling combinators lie between
+  the subject and the ancestor key's compound, the selector files the pair
+  (`pairs`, by the ancestor key) instead of the subtree invalidation. The
+  walk keeps a count of the subject keys active above the element: an
+  element carrying an active subject key restyles itself; an element
+  carrying an ancestor key, now or in its snapshot, makes its subject keys
+  active for its descendants and inactive again after them. A key that
+  cannot be counted in (out of memory) restyles that element's subtree, as
+  upstream did.
+- **Why it is exact.** Every element the selector matches carries the
+  subject key, and the compound left of an ancestor combinator matches one
+  of its ancestors (sibling combinators after it stay among that
+  ancestor's descendants); the walk follows the flat tree, whose ancestors
+  include the tree's own. The snapshot covers keys removed in the same
+  batch, as upstream's buckets do. A restyled element's inherited changes
+  reach its descendants through the cascade, as any restyle's do.
+- **Unchanged.** A subject of no key (`.a *`), a pseudo-element,
+  `::slotted()` or `::part()` combinator anywhere in the selector, selectors
+  with no ancestor key, and full invalidations.
+- **Spots.** `style/invalidation/stylesheets.rs` (`Invalidation` derives
+  `Clone`; the `pairs` field, `invalidate_fully`, `is_empty`,
+  `process_style`, `subjects_below`, `carries_active`, `count`,
+  `process_invalidations_in_subtree`, `collect_invalidations`,
+  `insert_pair`).
+- **Fork tests.** None: the walk needs a DOM and a restyle, which the Viper
+  proofs give.
+- **Viper proof.** `cascade fork_patches::sheet_pairs`: a subject below its
+  ancestor key restyles alone; an absent ancestor key restyles nothing; a
+  widget-scoped id restyles that widget's subjects; a tag subject; a subject
+  of no key keeps the subtree; child and sibling combinators; the ancestor
+  key and the subject key removed in the same batch as the rule; insert,
+  delete, a selector change and a disabled sheet; a new query container, a
+  shown box, `::before`, an inherited custom property, nesting and `@scope`;
+  a shadow root's sheet. Each restyle equals a restyle from scratch.
+  `cascade_properties` adds ancestor-key selectors to its grammar.
+- **Commands.** `cargo test -p viper-style` in Viper with the pin.
 - **Upstream.** Generic, so a candidate; a draft goes to the Viper owner
   first.
 
