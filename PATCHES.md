@@ -214,6 +214,7 @@ apart from the packaging files.
 | `font-src-supported` | `stylo`: `font_face.rs` (with its tests), `stylesheets/supports_rule.rs`; `stylo_static_prefs`: `preferences.toml`, `src/lib.rs` (its test) | Standard: CSS Fonts 4 section 4.3 drops a `src` component whose format or technology the user agent does not support, and makes a list with none left invalid. Upstream's servo build leaves `tech()` unparsed (`layout.css.font-tech.enabled` off), so every component with one failed, and keeps every format, so the parsed and serialized `src` held components a servo build cannot load. The preference is on, and a servo build's `src` parse drops a component whose `format()` is not `collection`, `opentype`, `truetype`, `woff`, `woff2` (or a legacy `-variations` string of the last four) or whose `tech()` names Graphite, SVG glyphs, palette selection or incremental transfer; `@supports font-format()` and `font-tech()` answer from the same sets | `viper-style::font_face_src` (each technology and format, serialized), `viper-text::aat_kerning`, and `viper-exec` `fonts::tests::src_tech` (a face per technology loads) | Candidate; draft to the owner first | Viper FONT-FACE-SRC-PARSE-1 | 80 / 131 |
 | `servo-zoom-property` | `stylo`: `properties/longhands.toml`, `properties/declaration_block.rs` (its test); `stylo_static_prefs`: `preferences.toml`, `src/lib.rs` (its test) | Standard: CSS Viewport 1 section 3 defines `zoom` for every user agent, and upstream's servo build already computes it (the effective zoom, absolute lengths multiplied by it, resolved values divided by it), but gated the property behind `layout.unimplemented`, which servo builds never set, so a servo build dropped every `zoom` declaration. It gets its own preference, `layout.css.zoom.enabled` (the one its other build uses), compiled on; `layout.unimplemented` still gates its other properties | `viper-style::cascade fork_patches::servo_zoom_property_computes` | Candidate; draft to the owner first | Viper CSS-ZOOM-1a | 12 / 35 |
 | `servo-css-masking` | `stylo`: `properties/longhands.toml`, `properties/shorthands.toml`, `properties/declaration_block.rs` (its test) | Standard: CSS Masking 1's `mask-image`, `mask-mode`, `mask-repeat`, `mask-position` (`mask-position-x` and `-y`), `mask-clip`, `mask-origin`, `mask-size`, `mask-composite` and `mask-type` and the `mask` shorthand, with the Compatibility Standard's `-webkit-` legacy name aliases (section 3.4.1), sat behind upstream's `layout.unimplemented` preference, which servo builds never set, so an author's `mask-image` was dropped, its image never fetched and the box painted unmasked; the gate goes for this family alone (the preference still gates 34 other entries), and they parse and compute in servo builds with upstream's values. Painting a mask stays the embedder's; the embedder may refuse spellings no specification defines (Viper's Basic refuses the unprefixed `mask-position-x` and `-y`) | `viper-style::cascade fork_patches::servo_css_masking` | Candidate; draft to the owner first | Viper STY-FORK-MASK-1 | 44 / 49 |
+| `unresolved-url-equality` | `stylo`: `url/servo.rs`, `properties/declaration_block.rs` (its test) | Generic: servo builds' `CssUrl` equality compared only the resolved URL, so two `url()`s that did not resolve (relative ones parsed against a base they cannot join, which an embedder resolves later, as Viper does for `style` attributes) were always equal. Style sharing compares `style` attribute blocks by value, so siblings whose attributes differed only in such a URL shared one style: the second's image was neither fetched nor shown. Two unresolved URLs are now equal only when written alike; resolved ones compare as upstream's. Residual: equal unresolved text compares equal even if the bases differ, no worse than before | `viper-style::cascade fork_patches::unresolved_urls_keep_their_own_text` | Candidate; draft to the owner first | Viper STY-FORK-MASK-1 | 10 / 31 |
 "Lines" counts added lines in the patched file, comments included, above
 and inside the test module. The `miri` proof is Viper's gate step `miri`, which runs
 `viper-style`'s API tests (selectors over Viper's DOM, through these thin
@@ -3704,6 +3705,36 @@ Problem, change, every spot, the Miri commands and the before/after results:
   them; Basic's unknown names (the unprefixed `mask-position-x` and `-y`)
   stay dropped.
 - **Commands.** `cargo test -p stylo --features servo --lib servo_css_masking`.
+- **Upstream.** Generic, so a candidate; a draft goes to the Viper owner
+  first.
+
+## Patch `unresolved-url-equality`
+
+- **Problem.** In servo builds `CssUrl`'s `PartialEq` compares only the
+  resolved URL (upstream's "maybe we care about equality of the specified
+  values if present? Seems not"). A relative `url()` parsed against a base
+  it cannot join stays unresolved, and an embedder may resolve it later, as
+  Viper does for a `style` attribute's. Every two such URLs were equal.
+  Style sharing (`sharing/checks.rs`, `have_same_style_attribute`) compares
+  `style` attribute blocks by value, so siblings and cousins whose
+  attributes differed only in such a URL shared one style: the second
+  element computed the first one's image, which it then fetched and
+  painted instead of its own.
+- **Change.** Two unresolved URLs are equal when their original texts are;
+  a resolved URL compares by its resolved value, as upstream's.
+- **Residual.** Equal unresolved text compares equal even if the two bases
+  differ; before, every unresolved pair did.
+- **Spots.** `style/url/servo.rs` (`impl PartialEq for CssUrl`) and
+  `style/properties/declaration_block.rs` (the test module).
+- **Fork tests.** `unresolved_urls_are_equal_only_when_written_alike`:
+  `style` attribute blocks parsed against `about:blank` with `url(a.png)`
+  and `url(b.png)` differ, with the same text they are equal, and so for
+  `mask-image`; against an `https:` base the resolved URLs compare as
+  before.
+- **Viper proof.** `fork_patches::unresolved_urls_keep_their_own_text`:
+  sibling elements whose `style` attributes differ only in a relative
+  `url()` compute their own images.
+- **Commands.** `cargo test -p stylo --features servo --lib unresolved_url_equality`.
 - **Upstream.** Generic, so a candidate; a draft goes to the Viper owner
   first.
 

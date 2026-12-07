@@ -141,7 +141,16 @@ impl PartialEq for CssUrl {
     fn eq(&self, other: &Self) -> bool {
         // TODO(emilio): maybe we care about equality of the specified values if
         // present? Seems not.
-        self.resolved == other.resolved
+        // VIPER-PATCH(unresolved-url-equality): two URLs that did not resolve
+        // (a relative `url()` parsed against a base it cannot join, which the
+        // embedder resolves later) are equal only when written alike, so
+        // style sharing, which compares `style` attribute blocks by value,
+        // tells `url(a.png)` from `url(b.png)`. Resolved URLs compare as
+        // upstream's.
+        match (&self.resolved, &other.resolved) {
+            (None, None) => self.original == other.original,
+            (resolved, other_resolved) => resolved == other_resolved,
+        }
     }
 }
 

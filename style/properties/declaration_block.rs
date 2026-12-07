@@ -3144,3 +3144,34 @@ mod cross_fade_percent_range_tests {
         assert!(declared("background-image", css).is_some(), "{css}");
     }
 }
+
+// VIPER-PATCH(unresolved-url-equality): the tests of `CssUrl`'s equality.
+#[cfg(all(test, feature = "servo"))]
+mod unresolved_url_equality_tests {
+    use super::{PropertyDeclarationBlock, parse_style_attribute};
+    use crate::context::QuirksMode;
+    use crate::stylesheets::{CssRuleType, UrlExtraData};
+
+    fn block(base: &str, css: &str) -> PropertyDeclarationBlock {
+        let url = UrlExtraData::from(::url::Url::parse(base).unwrap());
+        parse_style_attribute(css, &url, None, QuirksMode::NoQuirks, CssRuleType::Style)
+    }
+
+    #[test]
+    fn unresolved_urls_are_equal_only_when_written_alike() {
+        // `about:blank` joins no relative URL: each stays unresolved.
+        let (a, b) = (
+            "background-image: url(a.png)",
+            "background-image: url(b.png)",
+        );
+        assert!(block("about:blank", a) != block("about:blank", b));
+        assert!(block("about:blank", a) == block("about:blank", a));
+        let mask = |css: &str| block("about:blank", &format!("mask-image: url({css})"));
+        assert!(mask("/a.svg") != mask("/b.svg"));
+        assert!(mask("/a.svg") == mask("/a.svg"));
+        // Resolved URLs compare by their resolved value, as upstream's.
+        let base = "https://a.test/dir/";
+        assert!(block(base, a) != block(base, b));
+        assert!(block(base, a) == block(base, "background-image: url(https://a.test/dir/a.png)"));
+    }
+}
