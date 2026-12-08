@@ -216,6 +216,7 @@ apart from the packaging files.
 | `servo-css-masking` | `stylo`: `properties/longhands.toml`, `properties/shorthands.toml`, `properties/declaration_block.rs` (its test) | Standard: CSS Masking 1's `mask-image`, `mask-mode`, `mask-repeat`, `mask-position` (`mask-position-x` and `-y`), `mask-clip`, `mask-origin`, `mask-size`, `mask-composite` and `mask-type` and the `mask` shorthand, with the Compatibility Standard's `-webkit-` legacy name aliases (section 3.4.1), sat behind upstream's `layout.unimplemented` preference, which servo builds never set, so an author's `mask-image` was dropped, its image never fetched and the box painted unmasked; the gate goes for this family alone (the preference still gates 34 other entries), and they parse and compute in servo builds with upstream's values. Painting a mask stays the embedder's; the embedder may refuse spellings no specification defines (Viper's Basic refuses the unprefixed `mask-position-x` and `-y`) | `viper-style::cascade fork_patches::servo_css_masking` | Candidate; draft to the owner first | Viper STY-FORK-MASK-1 | 44 / 49 |
 | `unresolved-url-equality` | `stylo`: `url/servo.rs`, `properties/declaration_block.rs` (its test) | Generic: servo builds' `CssUrl` equality compared only the resolved URL, so two `url()`s that did not resolve (relative ones parsed against a base they cannot join, which an embedder resolves later, as Viper does for `style` attributes) were always equal. Style sharing compares `style` attribute blocks by value, so siblings whose attributes differed only in such a URL shared one style: the second's image was neither fetched nor shown. Two unresolved URLs are now equal only when written alike; resolved ones compare as upstream's. Residual: equal unresolved text compares equal even if the bases differ, no worse than before | `viper-style::cascade fork_patches::unresolved_urls_keep_their_own_text` | Candidate; draft to the owner first | Viper STY-FORK-MASK-1 | 10 / 31 |
 | `sheet-ancestor-subject` | `stylo`: `invalidation/stylesheets.rs` | Performance: a sheet change's invalidation keyed a selector with an ancestor combinator on its outermost compound's id, class or tag, as a subtree invalidation, so a new rule `.news .title` restyled the whole subtree of every `.news` element (on npr.org one late sheet restyled all of `body`, about 5,000 elements, 134-158 ms, none of whose values changed). When the subject compound has an id, class or tag too and only descendant, child and sibling combinators lie between the two, the pair is kept instead: an element carrying the subject key restyles when an ancestor carries the ancestor key, each checked in the element's current state and its snapshot, which the walk tracks with a count of the subject keys active above each element. Every element the selector matches carries both, so nothing it matches is missed; a subject of no key, a pseudo-element, `::slotted()` or `::part()` between the keys, and every other case keep upstream's handling | `viper-style::cascade fork_patches::sheet_pairs` (the shapes, same-batch snapshots, CSSOM edits, what the subtree restyle covered), `cascade_properties` (ancestor-key selectors in the grammar) | Candidate; draft to the owner first | Viper STYLE-INVALIDATION-SCOPE-1 | 194 / 0 |
+| `registered-custom-transitions` | `stylo`: `servo/animation.rs` | Standard: CSS Properties and Values API 1 section 2.5 animates a registered custom property by its syntax, and CSS Transitions 2 transitions a property whose before and after values interpolate; upstream's `start_transition_if_applicable` takes every custom property as discretely animated (`PropertyDeclarationId::is_discrete_animatable`, its TODO for bug 1885995), so a registered `<length>`, `<color>` or `<number>` never transitioned without `transition-behavior: allow-discrete`. A custom property is now discretely animated only when its two values do not interpolate, which the check that follows decides: registered typed values transition, unregistered and `*` values stay discrete, as Chrome 158 does; `transition-property: all` still covers no custom property, as in Chrome 158 | `viper-style::cascade fork_patches::registered_transitions` (each syntax at mid-time, from a registered initial value inherited and not, values that do not interpolate, `all`) | Candidate; draft to the owner first | Viper CSS-REGISTER-PROPERTY-1 (PR B) | 10 / 1 |
 "Lines" counts added lines in the patched file, comments included, above
 and inside the test module. The `miri` proof is Viper's gate step `miri`, which runs
 `viper-style`'s API tests (selectors over Viper's DOM, through these thin
@@ -3790,6 +3791,44 @@ Problem, change, every spot, the Miri commands and the before/after results:
 - **Commands.** `cargo test -p viper-style` in Viper with the pin.
 - **Upstream.** Generic, so a candidate; a draft goes to the Viper owner
   first.
+
+## Patch `registered-custom-transitions`
+
+- **Problem.** `ElementAnimationSet::start_transition_if_applicable` starts a
+  transition only when `allow_discrete` or the property is not discretely
+  animated, and `PropertyDeclarationId::is_discrete_animatable` answers true
+  for every custom property (upstream's TODO, bug 1885995). So a registered
+  custom property never transitioned without `transition-behavior:
+  allow-discrete`: `transition: --x 1s` on a registered `<length>` jumped to
+  the new value, where Chrome 158 interpolates it (Viper
+  CSS-REGISTER-PROPERTY-1, #5537: 19 of WPT's
+  `css/css-properties-values-api/animation/custom-property-transition-*`
+  files).
+- **Change.** For a custom property the discreteness check is left to the
+  one that follows it, `from.interpolable_with(&to)`: a registered typed
+  value (`<length>`, `<color>`, `<number>`, their lists, transforms)
+  interpolates and transitions; an unregistered or `*` value, or two values
+  of different types of one syntax, does not, and stays discrete (it
+  transitions with `allow-discrete` alone, as before). Longhands are
+  unchanged.
+- **Chrome 158.** Measured on #5537: a registered `--x` from `20px` to
+  `120px` is `70px` at 500 ms of a 1 s linear transition; transitions start
+  from a registered initial value, inherited and not; `transition-property:
+  all` transitions no custom property, registered or not, with or without
+  `allow-discrete`, which the fork's `all` expansion (longhands only)
+  already gives.
+- **Spots.** `style/servo/animation.rs`
+  (`ElementAnimationSet::start_transition_if_applicable`).
+- **Fork tests.** None: a transition needs a cascade and a restyle, which
+  the Viper proofs give.
+- **Viper proof.** `cascade fork_patches::registered_transitions`: a
+  registered `<length>`, `<color>` and `<number>` at mid-time; from a
+  registered initial value, inherited and not; an unregistered value and a
+  mixed-type pair stay discrete; `all` covers no custom property. They fail
+  at the pin before this patch (two of four) and pass with it.
+- **Commands.** `cargo test -p viper-style` in Viper with the pin.
+- **Upstream.** Generic (bug 1885995), so a candidate; a draft goes to the
+  Viper owner first.
 
 ## Retired patches
 
