@@ -1662,8 +1662,17 @@ impl ElementAnimationSet {
         let duration = style.transition_duration_mod(index).seconds() as f64;
         let delay = style.transition_delay_mod(index).seconds() as f64;
         let now = context.current_time_for_animations;
+        // VIPER-PATCH(registered-custom-transitions): a custom property is
+        // discretely animated only when its two values do not interpolate,
+        // which the last check below decides: a registered typed value
+        // (`<length>`, `<color>`, a list of them) transitions, as Chrome 158
+        // transitions it, and an unregistered or `*` one stays discrete.
+        // Upstream calls every custom property discretely animated (bug
+        // 1885995), so none transitioned without `allow-discrete`.
+        let discrete = !matches!(property_declaration_id, PropertyDeclarationId::Custom(_))
+            && property_declaration_id.is_discrete_animatable();
         let transitionable = property_declaration_id.is_animatable()
-            && (allow_discrete || !property_declaration_id.is_discrete_animatable())
+            && (allow_discrete || !discrete)
             && (allow_discrete || from.interpolable_with(&to));
 
         let mut existing_transition = self.transitions.iter_mut().find(|transition| {
