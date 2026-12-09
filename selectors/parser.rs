@@ -4,6 +4,9 @@
 
 use crate::attr::{AttrSelectorOperator, AttrSelectorWithOptionalNamespace};
 use crate::attr::{NamespaceConstraint, ParsedAttrSelectorOperation, ParsedCaseSensitivity};
+// VIPER-PATCH(invalid-selector-css-trim): `new_invalid` trims CSS
+// whitespace only.
+use crate::attr::SELECTOR_WHITESPACE;
 use crate::bloom::BLOOM_HASH_MASK;
 use crate::builder::{
     relative_selector_list_specificity_and_flags, selector_list_specificity_and_flags,
@@ -1574,8 +1577,15 @@ impl<Impl: SelectorImpl> Selector<Impl> {
             // U+FFFD before tokenizing). The tokenizer reads a NUL as U+FFFD,
             // but upstream kept the raw slice, so `:is(\x0b\0)` wrote the NUL
             // and parsed again as `:is(\u{FFFD})`, another selector.
+            // VIPER-PATCH(invalid-selector-css-trim): only CSS
+            // whitespace is trimmed (CSS Syntax 3 section 4.2: space, tab and
+            // the newlines, `SELECTOR_WHITESPACE`). Upstream's `str::trim` also
+            // drops U+000B, U+0085, U+00A0 and the other Unicode spaces, which
+            // CSS reads as a delimiter or a name, so the invalid `\x0b a b`
+            // was kept as `a b` and parsed again as a valid selector.
             std::iter::once(Component::Invalid(Arc::new(
-                s.trim().replace('\0', "\u{FFFD}"),
+                s.trim_matches(SELECTOR_WHITESPACE)
+                    .replace('\0', "\u{FFFD}"),
             ))),
         ))
     }
@@ -5535,8 +5545,10 @@ pub mod tests {
     #[test]
     fn an_invalid_selector_keeps_the_preprocessed_text() {
         for (input, expected) in [
-            (":is(\x0b\0)", ":is(\u{FFFD})"),
-            (":is(\x0b a\0b)", ":is(a\u{FFFD}b)"),
+            // VIPER-PATCH(invalid-selector-css-trim): the vertical tab
+            // is not CSS whitespace, so the kept text keeps it.
+            (":is(\x0b\0)", ":is(\x0b\u{FFFD})"),
+            (":is(\x0b a\0b)", ":is(\x0b a\u{FFFD}b)"),
             (":is(\0, p)", ":is(\u{FFFD}, p)"),
             (":where(a !\0)", ":where(a !\u{FFFD})"),
             (":is(a !)", ":is(a !)"),
@@ -5546,6 +5558,22 @@ pub mod tests {
             assert!(parse_expected(input, Some(expected)).is_ok(), "{input:?}");
             assert!(parse(expected).is_ok(), "{expected:?}");
             assert!(!expected.contains('\0'), "{input:?}");
+        }
+    }
+
+    // VIPER-PATCH(invalid-selector-css-trim): the patch's fork test.
+    #[test]
+    fn an_invalid_selector_trims_only_css_whitespace() {
+        for (input, expected) in [
+            // Viper's fuzz finding: trimmed of the vertical tab, the text
+            // was the valid `\u{FFFD} h`.
+            (":is(\x0b\u{FFFD}\nh)", ":is(\x0b\u{FFFD}\nh)"),
+            (":is(h \x0b)", ":is(h \x0b)"),
+            (":where(\u{a0}!)", ":where(\u{a0}!)"),
+            (":is( \x0b p\t, q)", ":is(\x0b p, q)"),
+            (":is(\r\x0c! \n)", ":is(!)"),
+        ] {
+            assert!(parse_expected(input, Some(expected)).is_ok(), "{input:?}");
         }
     }
 }

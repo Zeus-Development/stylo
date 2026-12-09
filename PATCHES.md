@@ -217,6 +217,7 @@ apart from the packaging files.
 | `unresolved-url-equality` | `stylo`: `url/servo.rs`, `properties/declaration_block.rs` (its test) | Generic: servo builds' `CssUrl` equality compared only the resolved URL, so two `url()`s that did not resolve (relative ones parsed against a base they cannot join, which an embedder resolves later, as Viper does for `style` attributes) were always equal. Style sharing compares `style` attribute blocks by value, so siblings whose attributes differed only in such a URL shared one style: the second's image was neither fetched nor shown. Two unresolved URLs are now equal only when written alike; resolved ones compare as upstream's. Residual: equal unresolved text compares equal even if the bases differ, no worse than before | `viper-style::cascade fork_patches::unresolved_urls_keep_their_own_text` | Candidate; draft to the owner first | Viper STY-FORK-MASK-1 | 10 / 31 |
 | `sheet-ancestor-subject` | `stylo`: `invalidation/stylesheets.rs` | Performance: a sheet change's invalidation keyed a selector with an ancestor combinator on its outermost compound's id, class or tag, as a subtree invalidation, so a new rule `.news .title` restyled the whole subtree of every `.news` element (on npr.org one late sheet restyled all of `body`, about 5,000 elements, 134-158 ms, none of whose values changed). When the subject compound has an id, class or tag too and only descendant, child and sibling combinators lie between the two, the pair is kept instead: an element carrying the subject key restyles when an ancestor carries the ancestor key, each checked in the element's current state and its snapshot, which the walk tracks with a count of the subject keys active above each element. Every element the selector matches carries both, so nothing it matches is missed; a subject of no key, a pseudo-element, `::slotted()` or `::part()` between the keys, and every other case keep upstream's handling | `viper-style::cascade fork_patches::sheet_pairs` (the shapes, same-batch snapshots, CSSOM edits, what the subtree restyle covered), `cascade_properties` (ancestor-key selectors in the grammar) | Candidate; draft to the owner first | Viper STYLE-INVALIDATION-SCOPE-1 | 194 / 0 |
 | `registered-custom-transitions` | `stylo`: `servo/animation.rs` | Standard: CSS Properties and Values API 1 section 2.5 animates a registered custom property by its syntax, and CSS Transitions 2 transitions a property whose before and after values interpolate; upstream's `start_transition_if_applicable` takes every custom property as discretely animated (`PropertyDeclarationId::is_discrete_animatable`, its TODO for bug 1885995), so a registered `<length>`, `<color>` or `<number>` never transitioned without `transition-behavior: allow-discrete`. A custom property is now discretely animated only when its two values do not interpolate, which the check that follows decides: registered typed values transition, unregistered and `*` values stay discrete; `transition-property: all` still covers no custom property (the fork's expansion of `all` is longhands only) | `viper-style::cascade fork_patches::registered_transitions` (each syntax at mid-time, from a registered initial value inherited and not, values that do not interpolate, `all`) | Candidate; draft to the owner first | Viper CSS-REGISTER-PROPERTY-1 (PR B) | 10 / 1 |
+| `invalid-selector-css-trim` | `selectors`: `parser.rs` (and its tests) | Standard: CSS Syntax 3 section 4.2's whitespace is space, tab and the newlines, but the source text a forgiving selector list keeps for an invalid selector was trimmed with Rust's `str::trim`, which also drops U+000B, U+0085, U+00A0 and the other Unicode spaces; so the invalid `:is(\x0b\u{FFFD}\nh)` was kept as `\u{FFFD}\nh` and parsed again as the valid `:is(\u{FFFD} h)`; the kept text is now trimmed of CSS whitespace only | `viper-style::cascade serialize_round_trips::an_invalid_selector_keeps_non_css_whitespace` | Candidate; draft to the owner first | Viper FUZZ-CSS-INVALID-SELECTOR-TRIM-1 | 2 / 17 |
 "Lines" counts added lines in the patched file, comments included, above
 and inside the test module. The `miri` proof is Viper's gate step `miri`, which runs
 `viper-style`'s API tests (selectors over Viper's DOM, through these thin
@@ -3835,6 +3836,39 @@ Problem, change, every spot, the Miri commands and the before/after results:
 - **Commands.** `cargo test -p viper-style` in Viper with the pin.
 - **Upstream.** Generic (bug 1885995), so a candidate; a draft goes to the
   Viper owner first.
+
+## Patch `invalid-selector-css-trim`
+
+- **Problem.** A forgiving selector list (`:is()`, `:where()`) keeps an
+  invalid selector as its source text, trimmed, and serializes it as
+  written. The trim was Rust's `str::trim`, which drops every Unicode
+  `White_Space` character: U+000B, U+0085, U+00A0, U+2000 to U+200A and
+  others. CSS Syntax 3 section 4.2's whitespace is only space, tab and the
+  newlines (LF, CR, FF before preprocessing); the others are a delimiter
+  (U+000B) or name characters. So Viper's fuzz target `css_sheet` found
+  `:is(\x0b\u{FFFD}\nh)`, invalid for its vertical tab, kept as
+  `\u{FFFD}\nh`: its second parse read the valid selector `\u{FFFD} h`
+  and serialized as `:is(\u{FFFD} h)`, another selector.
+- **Change.** `Selector::new_invalid` trims `attr::SELECTOR_WHITESPACE`
+  (space, tab, LF, CR, FF) only. `invalid-selector-nul`'s fork test now
+  expects the vertical tab kept (`:is(\x0b\u{FFFD})`).
+- **Spots.** `selectors/parser.rs`: its imports, `new_invalid` and the test
+  module.
+- **Other trims.** The fork's other `trim`, `trim_start` and `trim_end`
+  calls on text do not keep CSS source for serialization: a font tag's
+  ASCII padding (`values/computed/font.rs`), an unknown property's name in
+  an error report (`properties/declaration_block.rs`) and a percentage
+  token's own text (`values/specified/percentage.rs`, whose token holds no
+  whitespace). `custom_properties.rs` trims ASCII whitespace, which is
+  CSS whitespace.
+- **Fork tests.** `an_invalid_selector_trims_only_css_whitespace`, and
+  `an_invalid_selector_keeps_the_preprocessed_text`'s new expectations.
+- **Viper proof.** `serialize_round_trips::an_invalid_selector_keeps_non_css_whitespace`,
+  and the regression
+  `fuzz/regressions/css_sheet/crash-8c2429e73500000340bdea14871faddca06807f6`.
+- **Commands.** `cargo test -p selectors --lib`.
+- **Upstream.** Generic, so a candidate; a draft goes to the Viper owner
+  first.
 
 ## Retired patches
 
