@@ -218,6 +218,7 @@ apart from the packaging files.
 | `sheet-ancestor-subject` | `stylo`: `invalidation/stylesheets.rs` | Performance: a sheet change's invalidation keyed a selector with an ancestor combinator on its outermost compound's id, class or tag, as a subtree invalidation, so a new rule `.news .title` restyled the whole subtree of every `.news` element (on npr.org one late sheet restyled all of `body`, about 5,000 elements, 134-158 ms, none of whose values changed). When the subject compound has an id, class or tag too and only descendant, child and sibling combinators lie between the two, the pair is kept instead: an element carrying the subject key restyles when an ancestor carries the ancestor key, each checked in the element's current state and its snapshot, which the walk tracks with a count of the subject keys active above each element. Every element the selector matches carries both, so nothing it matches is missed; a subject of no key, a pseudo-element, `::slotted()` or `::part()` between the keys, and every other case keep upstream's handling | `viper-style::cascade fork_patches::sheet_pairs` (the shapes, same-batch snapshots, CSSOM edits, what the subtree restyle covered), `cascade_properties` (ancestor-key selectors in the grammar) | Candidate; draft to the owner first | Viper STYLE-INVALIDATION-SCOPE-1 | 194 / 0 |
 | `registered-custom-transitions` | `stylo`: `servo/animation.rs` | Standard: CSS Properties and Values API 1 section 2.5 animates a registered custom property by its syntax, and CSS Transitions 2 transitions a property whose before and after values interpolate; upstream's `start_transition_if_applicable` takes every custom property as discretely animated (`PropertyDeclarationId::is_discrete_animatable`, its TODO for bug 1885995), so a registered `<length>`, `<color>` or `<number>` never transitioned without `transition-behavior: allow-discrete`. A custom property is now discretely animated only when its two values do not interpolate, which the check that follows decides: registered typed values transition, unregistered and `*` values stay discrete; `transition-property: all` still covers no custom property (the fork's expansion of `all` is longhands only) | `viper-style::cascade fork_patches::registered_transitions` (each syntax at mid-time, from a registered initial value inherited and not, values that do not interpolate, `all`) | Candidate; draft to the owner first | Viper CSS-REGISTER-PROPERTY-1 (PR B) | 10 / 1 |
 | `invalid-selector-css-trim` | `selectors`: `parser.rs` (and its tests) | Standard: CSS Syntax 3 section 4.2's whitespace is space, tab and the newlines, but the source text a forgiving selector list keeps for an invalid selector was trimmed with Rust's `str::trim`, which also drops U+000B, U+0085, U+00A0 and the other Unicode spaces; so the invalid `:is(\x0b\u{FFFD}\nh)` was kept as `\u{FFFD}\nh` and parsed again as the valid `:is(\u{FFFD} h)`; the kept text is now trimmed of CSS whitespace only | `viper-style::cascade serialize_round_trips::an_invalid_selector_keeps_non_css_whitespace` | Candidate; draft to the owner first | Viper FUZZ-CSS-INVALID-SELECTOR-TRIM-1 | 2 / 17 |
+| `animation-sample-values` | `stylo`: `sample_values.rs` (new), `traversal.rs`, `keep_old_style.rs`, `lib.rs` | Performance: an animation sample that moved only the time cascaded the whole element again with its animation levels replaced (`animation-sample-replacements`), substituting and parsing again every `var()` of its rules: about 35 µs per sampled element, half of a measured page's style traversal (Viper #5810, 56 samples of 53 elements before `load`). When the hint holds the animation replacements alone, the element has no eager pseudo-element or visited style, its last style read no unhinted input, neither rule node holds a transitions level, both animations levels declare the same longhands, all among `opacity`, `transform`, `translate`, `rotate` and `scale` (which no other longhand computes from), no important declaration declares one, and `opacity` is not zero before or after, the new style is the last one with the new rule node and the animations level's declarations applied by their longhands' cascade functions; every other element cascades as before. Builds with debug assertions, or the feature `keep-old-style-checked`, cascade each such style anyway and require the same rules and values | `viper-style cascade::document::sample_tests::a_time_only_sample_sets_the_values_without_a_cascade` | Candidate; draft to the owner first | Viper STYLE-TRAVERSAL-COST-1 | 233 / 0 |
 "Lines" counts added lines in the patched file, comments included, above
 and inside the test module. The `miri` proof is Viper's gate step `miri`, which runs
 `viper-style`'s API tests (selectors over Viper's DOM, through these thin
@@ -3867,6 +3868,67 @@ Problem, change, every spot, the Miri commands and the before/after results:
   and the regression
   `fuzz/regressions/css_sheet/crash-8c2429e73500000340bdea14871faddca06807f6`.
 - **Commands.** `cargo test -p selectors --lib`.
+- **Upstream.** Generic, so a candidate; a draft goes to the Viper owner
+  first.
+
+## Patch `animation-sample-values`
+
+- **Problem.** A servo build samples animations in its normal traversal
+  (`animation-sample-replacements`): the animation replacement hints swap the
+  element's transitions and animations levels for the set's values at the
+  context's time, then the element cascades again in full. When only the
+  time moved, that cascade recomputes every longhand from the same rules
+  and the same parent, `var()` substitution and the parse of the
+  substituted values included, to change the few animated ones. On a
+  measured page (Viper #5810, Tailwind `animate-pulse` placeholders) each
+  sample restyled about 53 elements at about 35 µs each, 46% of the page's
+  style traversal before `load`; 41% of that was `var()` substitution and
+  parsing.
+- **Change.** `compute_style`'s `CascadeWithReplacements` asks
+  `sample_values::without_cascade` first. It builds the new style from the
+  last one (`StyleBuilder::for_derived_style`, with the new rule node and the
+  last style's `attr()` references) and applies each declaration of the new
+  animations level with its longhand's cascade function
+  (`CASCADE_PROPERTY`), in a context that computes as the cascade does
+  (`for_animation` off, so `opacity` clamps). It does so only when:
+  - the hint holds the animation replacements and nothing else, as
+    `finish_restyle`'s `levels_replaced` reads it;
+  - the element has a last primary style with a rule node, and no eager
+    pseudo-element or visited style;
+  - the last style read no font metrics, container size, tree-counting
+    function or `attr()`, the inputs `keep_old_style` refuses too;
+  - neither rule node holds a transitions level, and both animations levels
+    declare the same longhands, all among `opacity`, `transform`,
+    `translate`, `rotate` and `scale`. No other longhand's computed value
+    reads them; `font-size`, `color`, `line-height`, `writing-mode`,
+    `direction`, `zoom`, the `font-*` longhands and custom properties are
+    never in the set;
+  - no important declaration of the rule node declares one of them;
+  - `opacity` is not zero before or after: the style adjuster marks a
+    zero-opacity subtree in flags the children inherit.
+
+  Every other element cascades as before, and `process_animations` runs
+  unchanged on the result. `take_sampled` counts the styles built so, per
+  thread.
+- **Checked mode.** In builds with debug assertions, and with the feature
+  `keep-old-style-checked` in any build, each such style is cascaded anyway
+  and must have the cascade's rule node, no eager pseudo-element style, and
+  its values (`keep_old_style::checked::compare_values`, now shared).
+- **Spots.** `style/sample_values.rs` (new), `style/traversal.rs` (the
+  call and the checked comparison), `style/keep_old_style.rs`
+  (`compare_values` and `mismatch` shared), `style/lib.rs`.
+- **Fork tests.** None: a restyle needs a `TElement` and a document, which
+  the Viper proofs give.
+- **Viper proof.**
+  `sample_tests::a_time_only_sample_sets_the_values_without_a_cascade` and
+  the cases beside it (an `!important` declaration over the animation, a
+  transition and an animation on one property, animated `font-size` and
+  `color` with `em` and `currentcolor` dependents, an inherited animated
+  property, a pseudo-element, iterations, the end and `fill-mode`,
+  `animation-composition: add` and `accumulate`, a custom-property
+  animation), each equal to a restyle from scratch, with every sample test
+  running the checked mode.
+- **Commands.** `cargo test -p stylo --features servo --lib`.
 - **Upstream.** Generic, so a candidate; a draft goes to the Viper owner
   first.
 

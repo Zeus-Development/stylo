@@ -578,14 +578,39 @@ where
             let mut cascade_inputs = ElementCascadeInputs::new_from_element_data(data);
             important_rules_changed = element.replace_rules(flags, context, &mut cascade_inputs);
 
-            let mut resolver = StyleResolverForElement::new(
-                element,
-                context,
-                RuleInclusion::All,
-                PseudoElementResolution::IfApplicable,
-            );
+            // VIPER-PATCH(animation-sample-values): a sample that moved only
+            // the time sets the animated values on the last style.
+            #[cfg(feature = "servo")]
+            let sampled =
+                crate::sample_values::without_cascade(element, context, data, &cascade_inputs);
+            #[cfg(not(feature = "servo"))]
+            let sampled: Option<crate::style_resolver::ResolvedElementStyles> = None;
+            match sampled {
+                #[cfg(all(feature = "servo", any(debug_assertions, feature = "keep-old-style-checked")))]
+                Some(sampled) => {
+                    let mut resolver = StyleResolverForElement::new(
+                        element,
+                        context,
+                        RuleInclusion::All,
+                        PseudoElementResolution::IfApplicable,
+                    );
+                    let cascaded = resolver.cascade_styles_with_default_parents(cascade_inputs);
+                    crate::sample_values::checked::check(&sampled, &cascaded);
+                    sampled
+                },
+                #[cfg(not(all(feature = "servo", any(debug_assertions, feature = "keep-old-style-checked"))))]
+                Some(sampled) => sampled,
+                None => {
+                    let mut resolver = StyleResolverForElement::new(
+                        element,
+                        context,
+                        RuleInclusion::All,
+                        PseudoElementResolution::IfApplicable,
+                    );
 
-            resolver.cascade_styles_with_default_parents(cascade_inputs)
+                    resolver.cascade_styles_with_default_parents(cascade_inputs)
+                },
+            }
         },
         CascadeOnly => {
             // Skipping full matching, load cascade inputs from previous values.

@@ -385,13 +385,9 @@ pub mod checked {
         cascaded: &Arc<ComputedValues>,
         parents: &Parents,
     ) {
-        if !old.same_values(cascaded) {
-            if !same_but_copied_flags(old, cascaded) {
-                let difference = first_difference(old, cascaded);
-                mismatch(format!("kept style differs from the cascade: {difference}"));
-                return;
-            }
-            FLAGS_ONLY.fetch_add(1, Ordering::Relaxed);
+        // VIPER-PATCH(animation-sample-values): the comparison is shared.
+        if !compare_values("kept", old, cascaded) {
+            return;
         }
         let records = RECORDS.lock().unwrap();
         let entry = records.as_ref().and_then(|(map, _)| map.get(&key(element, pseudo)));
@@ -419,6 +415,27 @@ pub mod checked {
             drop(records);
             mismatch(format!("kept style's parent is not the cascade's: {old:?}"));
         }
+    }
+
+    /// Whether `style` (a `what` style built without a cascade) has the
+    /// values of `cascaded`, but for the flags a rule cache hit copies;
+    /// a mismatch otherwise.
+    // VIPER-PATCH(animation-sample-values): shared with its checked mode.
+    pub(crate) fn compare_values(
+        what: &str,
+        style: &ComputedValues,
+        cascaded: &ComputedValues,
+    ) -> bool {
+        if style.same_values(cascaded) {
+            return true;
+        }
+        if !same_but_copied_flags(style, cascaded) {
+            let difference = first_difference(style, cascaded);
+            mismatch(format!("{what} style differs from the cascade: {difference}"));
+            return false;
+        }
+        FLAGS_ONLY.fetch_add(1, Ordering::Relaxed);
+        true
     }
 
     /// Whether a parent's style going from `old` to `new` sends its
@@ -470,7 +487,8 @@ pub mod checked {
         format!("kept …{}… cascaded …{}…", around(&old), around(&new))
     }
 
-    fn mismatch(message: String) {
+    // VIPER-PATCH(animation-sample-values): its checked mode reports here.
+    pub(crate) fn mismatch(message: String) {
         MISMATCHES.fetch_add(1, Ordering::Relaxed);
         if std::env::var_os("STYLO_KEEP_OLD_STYLE_LOG").is_some() {
             eprintln!("keep-old-style mismatch: {message}");
