@@ -94,6 +94,9 @@ pub mod keep_old_style;
 #[allow(missing_docs)] // TODO.
 pub mod logical_geometry;
 pub mod matching;
+// VIPER-PATCH(animation-sample-values): a time-only sample without a cascade.
+#[cfg(feature = "servo")]
+pub mod sample_values;
 pub mod media_queries;
 pub mod parallel;
 pub mod parser;
