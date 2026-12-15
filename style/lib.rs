@@ -97,6 +97,8 @@ pub mod matching;
 // VIPER-PATCH(animation-sample-values): a time-only sample without a cascade.
 #[cfg(feature = "servo")]
 pub mod sample_values;
+// VIPER-PATCH(var-parse-memo): a substituted text's parse, remembered.
+pub mod substitution_memo;
 pub mod media_queries;
 pub mod parallel;
 pub mod parser;

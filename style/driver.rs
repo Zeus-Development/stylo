@@ -97,6 +97,9 @@ where
     let root = token
         .traversal_root()
         .expect("Should've ensured we needed to traverse");
+    // VIPER-PATCH(var-parse-memo): a traversal starts with no remembered parse.
+    #[cfg(feature = "servo")]
+    crate::substitution_memo::start_traversal();
 
     let report_stats = should_report_statistics();
     let dump_stats = traversal.shared_context().options.dump_style_statistics;

@@ -159,6 +159,13 @@ impl CustomPropertiesMap {
         self.0.len()
     }
 
+    // VIPER-PATCH(custom-map-reuse)
+    /// Whether the two maps are one `Arc`.
+    #[inline]
+    pub fn ptr_eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+
     /// Returns the property name and value at a given index.
     pub fn get_index(&self, index: usize) -> Option<(&Name, &Option<ComputedRegisteredValue>)> {
         if index >= self.len() {

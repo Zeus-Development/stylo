@@ -1183,6 +1183,14 @@ pub trait MatchMethods: TElement {
         // VIPER-PATCH(keep-equal-style): a new style with the old one's values
         // gives way to the old `Arc`, before the damage is computed and before
         // the children cascade, so that they inherit it.
+        // VIPER-PATCH(custom-map-reuse): an equal custom-property map keeps
+        // its old `Arc` before the damage and the children read it.
+        #[cfg(feature = "servo")]
+        if let Some(old) = data.styles.primary.as_ref() {
+            if let Some(reused) = new_styles.primary.style.0.reuse_equal_custom_properties(old) {
+                new_styles.primary.style.0 = reused;
+            }
+        }
         #[cfg(feature = "servo")]
         keep_equal_styles(&data.styles, &mut new_styles);
         // VIPER-PATCH(keep-old-style): whether the children inherit from a
