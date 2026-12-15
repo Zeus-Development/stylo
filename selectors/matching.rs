@@ -144,6 +144,15 @@ where
 /// represented by the bloom filter, has a chance of matching at all.
 #[inline(always)]
 pub fn selector_may_match(hashes: &AncestorHashes, bf: &BloomFilter) -> bool {
+    let result = selector_may_match_inner(hashes, bf);
+    if crate::m5977::ON.load(std::sync::atomic::Ordering::Relaxed) {
+        crate::m5977::check_ancestor_hashes(hashes, bf, result);
+    }
+    result
+}
+
+#[inline(always)]
+fn selector_may_match_inner(hashes: &AncestorHashes, bf: &BloomFilter) -> bool {
     // Check the first three hashes. Note that we can check for zero before
     // masking off the high bits, since if any of the first three hashes is
     // zero the fourth will be as well. We also take care to avoid the

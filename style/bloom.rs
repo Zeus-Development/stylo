@@ -138,14 +138,27 @@ where
     E: TElement,
     F: FnMut(u32),
 {
-    f(element.local_name().get_hash32());
+    let probe = crate::m5977::bloom_on();
+    let local_name = element.local_name();
+    if probe {
+        crate::m5977::bloom_name(local_name.get_hash32(), local_name.len());
+    }
+    f(local_name.get_hash32());
     f(element.namespace().get_hash32());
 
     if let Some(id) = element.id() {
+        if probe {
+            crate::m5977::bloom_name(id.get_hash32(), id.len());
+        }
         f(id.get_hash32());
     }
 
-    element.each_class(|class| f(class.get_hash32()));
+    element.each_class(|class| {
+        if probe {
+            crate::m5977::bloom_name(class.get_hash32(), class.len());
+        }
+        f(class.get_hash32())
+    });
 
     element.each_attr_name(|name| {
         if !is_attr_name_excluded_from_filter(name) {
@@ -211,6 +224,9 @@ impl<E: TElement> StyleBloom<E> {
         each_relevant_element_hash(element, |hash| {
             count += 1;
             self.filter.insert_hash(hash);
+            if crate::m5977::bloom_on() {
+                selectors::m5977::push(hash);
+            }
             self.pushed_hashes.push(hash);
         });
         self.elements.push(PushedElement::new(element, count));
@@ -235,6 +251,9 @@ impl<E: TElement> StyleBloom<E> {
             let hash = self.pushed_hashes.pop().unwrap();
             debug_assert_eq!(expected_hashes.pop().unwrap(), hash);
             self.filter.remove_hash(hash);
+            if crate::m5977::bloom_on() {
+                selectors::m5977::pop(hash);
+            }
         }
 
         Some(popped_element)
@@ -250,6 +269,9 @@ impl<E: TElement> StyleBloom<E> {
     /// Clears the bloom filter.
     pub fn clear(&mut self) {
         self.elements.clear();
+        if crate::m5977::bloom_on() {
+            selectors::m5977::clear();
+        }
 
         if self.pushed_hashes.len() > MEMSET_CLEAR_THRESHOLD {
             self.filter.clear();
@@ -423,7 +445,9 @@ impl<E: TElement> StyleBloom<E> {
     }
 }
 
-pub(crate) trait AtomExt {
+/// SCRATCH #5977: the 32-bit hash of an atom.
+pub trait AtomExt {
+    /// The 32-bit hash.
     fn get_hash32(&self) -> u32;
 }
 

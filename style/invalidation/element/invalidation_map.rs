@@ -443,8 +443,8 @@ impl InvalidationMap {
     /// Creates an empty `InvalidationMap`.
     pub fn new() -> Self {
         Self {
-            class_to_selector: IdOrClassDependencyMap::new(),
-            id_to_selector: IdOrClassDependencyMap::new(),
+            class_to_selector: IdOrClassDependencyMap::with_role("inv.class"),
+            id_to_selector: IdOrClassDependencyMap::with_role("inv.id"),
             state_affecting_selectors: StateDependencyMap::new(),
             document_state_selectors: Vec::new(),
             other_attribute_affecting_selectors: LocalNameDependencyMap::default(),

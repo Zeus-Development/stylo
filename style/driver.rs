@@ -171,5 +171,6 @@ where
         }
     }
 
+    crate::m5977::dump();
     root
 }
