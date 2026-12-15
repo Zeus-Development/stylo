@@ -20,8 +20,8 @@ impl<T> Default for SimpleBucketsMap<T> {
         // deriving this trait requires `T: Default`
         // This is a known issue - See https://github.com/rust-lang/rust/issues/26925.
         Self {
-            classes: Default::default(),
-            ids: Default::default(),
+            classes: MaybeCaseInsensitiveHashMap::with_role("buckets.class"),
+            ids: MaybeCaseInsensitiveHashMap::with_role("buckets.id"),
             local_names: Default::default(),
         }
     }

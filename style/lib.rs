@@ -93,6 +93,7 @@ pub mod invalidation;
 pub mod keep_old_style;
 #[allow(missing_docs)] // TODO.
 pub mod logical_geometry;
+pub mod m5977;
 pub mod matching;
 pub mod media_queries;
 pub mod parallel;

@@ -180,8 +180,8 @@ impl<T> SelectorMap<T> {
     pub fn new() -> Self {
         SelectorMap {
             root: SmallVec::new(),
-            id_hash: MaybeCaseInsensitiveHashMap::new(),
-            class_hash: MaybeCaseInsensitiveHashMap::new(),
+            id_hash: MaybeCaseInsensitiveHashMap::with_role("sel.id"),
+            class_hash: MaybeCaseInsensitiveHashMap::with_role("sel.class"),
             attribute_hash: HashMap::default(),
             local_name_hash: HashMap::default(),
             namespace_hash: HashMap::default(),
@@ -301,7 +301,7 @@ impl SelectorMap<Rule> {
             }
         });
 
-        if let Some(rules) = self.local_name_hash.get(rule_hash_target.local_name()) {
+        if let Some(rules) = crate::m5977::get("sel.local", &self.local_name_hash, rule_hash_target.local_name()) {
             SelectorMap::get_matching_rules(
                 element,
                 rules,
@@ -449,7 +449,10 @@ impl<T: SelectorMapEntry> SelectorMap<T> {
                             vec.push(entry);
                         }
                         hash.try_reserve(1)?;
-                        hash.entry(name.clone()).or_default()
+                        let role = if is_attribute { "sel.attr" } else { "sel.local" };
+                        crate::m5977::model(role, &*hash, name, true);
+                        crate::m5977::timed::<SmallVec<[T; 1]>, _>(role, || hash.entry(name.clone()))
+                            .or_default()
                     },
                     Bucket::Namespace(url) => {
                         self.namespace_hash.try_reserve(1)?;
@@ -608,7 +611,7 @@ impl<T: SelectorMapEntry> SelectorMap<T> {
             return false;
         }
 
-        if let Some(v) = self.local_name_hash.get(element.local_name()) {
+        if let Some(v) = crate::m5977::get("sel.local", &self.local_name_hash, element.local_name()) {
             for entry in v.iter() {
                 if !f(entry) {
                     return false;
@@ -989,12 +992,15 @@ fn find_bucket<'a>(
 
 /// Wrapper for PrecomputedHashMap that does ASCII-case-insensitive lookup in quirks mode.
 #[derive(Clone, Debug, MallocSizeOf)]
-pub struct MaybeCaseInsensitiveHashMap<K: PrecomputedHash + Hash + Eq, V>(PrecomputedHashMap<K, V>);
+pub struct MaybeCaseInsensitiveHashMap<K: PrecomputedHash + Hash + Eq, V>(
+    PrecomputedHashMap<K, V>,
+    #[ignore_malloc_size_of = "probe"] pub &'static str,
+);
 
 impl<V> Default for MaybeCaseInsensitiveHashMap<Atom, V> {
     #[inline]
     fn default() -> Self {
-        MaybeCaseInsensitiveHashMap(PrecomputedHashMap::default())
+        MaybeCaseInsensitiveHashMap(PrecomputedHashMap::default(), "?")
     }
 }
 
@@ -1002,6 +1008,11 @@ impl<V> MaybeCaseInsensitiveHashMap<Atom, V> {
     /// Empty map
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// SCRATCH #5977: an empty map with a probe role.
+    pub fn with_role(role: &'static str) -> Self {
+        MaybeCaseInsensitiveHashMap(PrecomputedHashMap::default(), role)
     }
 
     /// Shrink the capacity of the map if needed.
@@ -1019,7 +1030,9 @@ impl<V> MaybeCaseInsensitiveHashMap<Atom, V> {
             key = key.to_ascii_lowercase()
         }
         self.0.try_reserve(1)?;
-        Ok(self.0.entry(key))
+        crate::m5977::model(self.1, &self.0, &key, true);
+        let map = &mut self.0;
+        Ok(crate::m5977::timed::<V, _>(self.1, move || map.entry(key)))
     }
 
     /// HashMap::is_empty
@@ -1041,9 +1054,9 @@ impl<V> MaybeCaseInsensitiveHashMap<Atom, V> {
     /// HashMap::get
     pub fn get(&self, key: &WeakAtom, quirks_mode: QuirksMode) -> Option<&V> {
         if quirks_mode == QuirksMode::Quirks {
-            self.0.get(&key.to_ascii_lowercase())
+            crate::m5977::get(self.1, &self.0, &key.to_ascii_lowercase())
         } else {
-            self.0.get(key)
+            crate::m5977::get(self.1, &self.0, key)
         }
     }
 }

@@ -3041,6 +3041,7 @@ impl ScopeBoundWithHashes {
     fn new(quirks_mode: QuirksMode, selectors: SelectorList<SelectorImpl>) -> Self {
         let mut hashes = SmallVec::with_capacity(selectors.len());
         for selector in selectors.slice() {
+            crate::m5977::selector_names(selector);
             hashes.push(AncestorHashes::new(selector, quirks_mode));
         }
         Self { selectors, hashes }
@@ -3959,6 +3960,7 @@ impl CascadeData {
                 None => selector.clone(),
             };
 
+            crate::m5977::selector_names(&selector);
             let hashes = AncestorHashes::new(&selector, quirks_mode);
 
             let rule = Rule::new(

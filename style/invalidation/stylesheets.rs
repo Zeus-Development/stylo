@@ -249,7 +249,7 @@ impl StylesheetInvalidationSet {
         }
 
         if !self.buckets.local_names.is_empty() {
-            kind.add(self.buckets.local_names.get(element.local_name()));
+            kind.add(crate::m5977::get("buckets.local", &self.buckets.local_names, element.local_name()));
         }
 
         kind
@@ -313,7 +313,7 @@ impl StylesheetInvalidationSet {
         if let Some(id) = element.id() {
             add(pairs.ids.get(id, quirks_mode));
         }
-        add(pairs.local_names.get(element.local_name()));
+        add(crate::m5977::get("buckets.local", &pairs.local_names, element.local_name()));
         found
     }
 
@@ -326,7 +326,7 @@ impl StylesheetInvalidationSet {
         quirks_mode: QuirksMode,
     ) -> bool {
         let on = |n: Option<&u32>| n.is_some_and(|n| *n > 0);
-        let mut hit = on(active.local_names.get(element.local_name()));
+        let mut hit = on(crate::m5977::get("buckets.local", &active.local_names, element.local_name()));
         element.each_class(|c| hit |= on(active.classes.get(c, quirks_mode)));
         hit |= element
             .id()

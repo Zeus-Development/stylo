@@ -10,6 +10,7 @@ pub mod bloom;
 mod builder;
 pub mod context;
 pub mod kleene_value;
+pub mod m5977;
 pub mod matching;
 mod nth_index_cache;
 pub mod parser;

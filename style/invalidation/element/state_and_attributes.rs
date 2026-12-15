@@ -507,7 +507,7 @@ where
         }
 
         self.snapshot.each_attr_changed(|attribute| {
-            if let Some(deps) = map.other_attribute_affecting_selectors.get(attribute) {
+            if let Some(deps) = crate::m5977::get("inv.attr", &map.other_attribute_affecting_selectors, attribute) {
                 for dep in deps {
                     self.scan_dependency(dep, false);
                 }
