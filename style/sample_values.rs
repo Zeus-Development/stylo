@@ -79,11 +79,10 @@ pub fn take_sampled() -> usize {
     SAMPLED_COUNT.with(|n| n.replace(0))
 }
 
-/// The styles of `element`, restyled with `data` for the animation
-/// replacements alone, built from its last style and `inputs` (its new rule
-/// nodes, after `replace_rules`), when the module's conditions hold.
+/// The styles of the element whose `data` holds the animation replacements
+/// alone, built from its last style and `inputs` (its new rule nodes, after
+/// `replace_rules`), when the module's conditions hold.
 pub(crate) fn without_cascade<E: TElement>(
-    element: E,
     context: &StyleContext<E>,
     data: &ElementData,
     inputs: &ElementCascadeInputs,

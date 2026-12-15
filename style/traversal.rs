@@ -581,8 +581,7 @@ where
             // VIPER-PATCH(animation-sample-values): a sample that moved only
             // the time sets the animated values on the last style.
             #[cfg(feature = "servo")]
-            let sampled =
-                crate::sample_values::without_cascade(element, context, data, &cascade_inputs);
+            let sampled = crate::sample_values::without_cascade(context, data, &cascade_inputs);
             #[cfg(not(feature = "servo"))]
             let sampled: Option<crate::style_resolver::ResolvedElementStyles> = None;
             match sampled {
