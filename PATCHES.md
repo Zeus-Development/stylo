@@ -223,6 +223,7 @@ apart from the packaging files.
 | `custom-map-reuse` | `stylo`: `properties/properties.mako.rs`, `matching.rs`, `custom_properties_map.rs` | Performance: a restyle that rebuilt an element's custom-property maps with the old values stored them in a new `Arc`, so the element's damage and every descendant's inherited compare walked the maps value by value (on a measured page about 1,900 entries for each of 803 elements per load; Viper #5810). `finish_restyle` now gives the new primary style the old style's inherited or non-inherited map wherever the two hold the same values in different `Arc`s, before the damage and the children read it; only equal maps are reused, a debug assertion checks it | `viper-style cascade::document::custom_reuse_tests::a_root_restyle_that_keeps_its_custom_properties_restyles_as_from_scratch` | Candidate; draft to the owner first | Viper STYLE-TRAVERSAL-COST-1 | 33 / 0 |
 | `precomputed-hash-mix` | `selectors`: `bloom.rs` (`mix_hash`); `stylo`: `selector_map.rs` (with its test) | Performance: `PrecomputedHasher` passed a precomputed hash through as it was, and a string_cache atom of seven bytes or less is stored inline, its precomputed hash being its packed bytes. Short names of one length and first character so shared hashbrown's bucket bits and its 7-bit tag in every precomputed-hash map (the selector map's id, class and local-name buckets, the invalidation maps, the stylesheet invalidation set, the custom-property maps): a map of n of them took O(n^2) to build and each lookup walked one probe chain (on a 24,000-rule sheet of `.c<k> .k<i>` rules, 461 probe groups per lookup and 97% of a 5.4 s restyle; Viper #5977). The hasher now applies `mix_hash`, a bijective 64-bit finalizer (MurmurHash3's `fmix64`), in `write_u64` and `write_u32` | `stylo` `selector_map::precomputed_hashes_of_short_names_spread`; Viper's `viper-style` `cascade` `fork_patches::hash_mix::short_names_spread_over_the_precomputed_hash_maps` and the print-media sheet fixture (an ignored release test) | Report pending (owner, own words); servo/stylo's `main` has the same hasher | Viper STYLO-ATOM-HASH-MIX-1 | 28 / 79 |
 | `bloom-hash-mix` | `selectors`: `bloom.rs` (`mix_bloom_hash`), `parser.rs`; `stylo`: `bloom.rs` (with its tests) | Performance: the ancestor filter's keys are a name's 32-bit precomputed hash, for an inline string_cache atom the two halves of its packed bytes folded together, so a short name's first key carried only its length and first character and the 24-bit mask dropped a three-byte name's last one: short absent names were rejected 90.2% to 100% of the time on the measured pages, long ones 100% (Viper #5977). Both ends now take `mix_bloom_hash`, `precomputed-hash-mix`'s `mix_hash` folded to 32 bits: the selectors' ancestor hashes (`collect_selector_hashes`, which the relative-selector filter shares) and the element hashes pushed in (`each_relevant_element_hash`, which `StyleBloom` and the relative-selector filter share) | `stylo` `bloom::bloom_hash_mix_tests`; Viper's `viper-style` `cascade` `fork_patches::hash_mix::short_named_ancestors_reject_absent_names_as_long_ones_do` | Report pending (owner, own words) | Viper STYLO-ATOM-HASH-MIX-1 | 19 / 75 |
+| `bloom-attr-hashes-last` | `selectors`: `parser.rs`, `relative_selector/filter.rs`; `stylo`: `servo/selector_parser.rs` | Performance: the style bloom filter holds every ancestor's attribute names but `class`, `id` and `style` (`each_relevant_element_hash`), yet the servo `SelectorImpl` collected no attribute name into a selector's ancestor hashes (`should_collect_attr_hash` defaulted to false; only the other build's impl overrides it), so a selector with an attribute in an ancestor compound never fast-rejected on it (Viper #5966: on a measured page 3,380 checks per load rejected 7.6% of the time, 100% with the names). The servo impl now collects them as the other build's does, and `AncestorHashes::new` collects in two passes, every other kind first and attribute names into the slots left, so no selector loses a type, id, class or namespace hash it kept (27 corpus selectors would have under the nearest-first order). The relative-selector filter keeps one pass | `selectors` `parser::tests::attribute_hashes_take_only_the_slots_the_other_kinds_leave`; Viper's `viper-style` `cascade` `bloom_attributes::ancestor_attribute_names_fast_reject_after_the_other_kinds` and the attribute-in-ancestor matching tests beside it | Candidate; draft to the owner first | Viper STYLE-BLOOM-ATTR-HASHES-1 | 71 / 60 |
 "Lines" counts added lines in the patched file, comments included, above
 and inside the test module. The `miri` proof is Viper's gate step `miri`, which runs
 `viper-style`'s API tests (selectors over Viper's DOM, through these thin
@@ -4084,6 +4085,43 @@ Problem, change, every spot, the Miri commands and the before/after results:
   A/B and the fast-reject rates per row, before and after (#5977).
 - **Commands.** `cargo test -p stylo --features servo --lib`.
 - **Upstream.** Report pending (owner, own words).
+## Patch `bloom-attr-hashes-last`
+
+- **Problem.** The style bloom filter holds each ancestor's local name,
+  namespace, id, classes and every attribute name but `class`, `id` and
+  `style` (`bloom::each_relevant_element_hash`). A selector's ancestor
+  hashes (`AncestorHashes`, at most four) take an attribute name only when
+  `SelectorImpl::should_collect_attr_hash` says so. Its default is `false`,
+  and only the other build's impl overrides it, so in a servo build a
+  selector such as `table:is([rules=…]) > … > :is(td, th)` never
+  fast-rejected on its attribute: Viper #5966 measured about 3,380 checks
+  per load on one page rejected 7.6% of the time, against 100% with the
+  names collected. The filter's cost of holding the names was paid anyway.
+- **Change.** The servo `SelectorImpl` collects every attribute name but
+  `class`, `id` and `style`, as the other build's does. So that no selector
+  loses a hash it kept, `AncestorHashes::new` collects in two passes
+  (`HashPass`): every kind but attribute names, as before, then attribute
+  names into the slots left. With one nearest-first pass a nearer attribute
+  took the slot of a farther id or class (27 selectors of a measured
+  corpus). The relative-selector filter (`fast_reject`) keeps its one pass.
+- **Spots.** `selectors/parser.rs` (`HashPass`, `collect_selector_hashes`,
+  `collect_ancestor_hashes`, `AncestorHashes::new`, the test impl and its
+  test), `selectors/relative_selector/filter.rs`,
+  `style/servo/selector_parser.rs`.
+- **Fork tests.** `selectors`
+  `parser::tests::attribute_hashes_take_only_the_slots_the_other_kinds_leave`:
+  a free slot takes the name, a nearer attribute displaces no farther class,
+  and every selector's kept hashes are a superset of those without names.
+- **Viper proof.** `viper-style`'s `cascade`
+  `bloom_attributes::ancestor_attribute_names_fast_reject_after_the_other_kinds`
+  (each collected form rejects without its ancestor and passes with it; a
+  nearer attribute leaves a farther class its slot), and the
+  attribute-in-ancestor matching tests beside it (`[attr]`, `[attr=v]`,
+  `[attr=v i]`, namespaced attributes, quirks mode, attribute changes equal
+  to a restyle from scratch).
+- **Commands.** `cargo test -p selectors --lib`.
+- **Upstream.** Generic, so a candidate; a draft goes to the Viper owner
+  first.
 
 ## Retired patches
 
