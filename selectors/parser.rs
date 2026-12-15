@@ -867,6 +867,30 @@ fn collect_ancestor_hashes<Impl: SelectorImpl>(
 
 impl AncestorHashes {
     pub fn new<Impl: SelectorImpl>(selector: &Selector<Impl>, quirks_mode: QuirksMode) -> Self {
+        // SCRATCH #5966: both collections, compared.
+        let run = |on: bool| {
+            crate::m5966::with_force(on, || {
+                let mut h = [0u32; 4];
+                let mut l = 0;
+                collect_ancestor_hashes(selector.iter(), quirks_mode, &mut h, &mut l);
+                h[..l].to_vec()
+            })
+        };
+        let (off, on) = (run(false), run(true));
+        crate::m5966::add(&crate::m5966::SELECTORS, 1);
+        let key = selector.iter_raw_match_order().as_slice().as_ptr() as usize;
+        if off != on {
+            crate::m5966::add(&crate::m5966::ATTR_ANCESTOR, 1);
+            crate::m5966::flag(key);
+            crate::m5966::add(&crate::m5966::CHANGED, 1);
+            if off.iter().any(|h| !on.contains(h)) {
+                crate::m5966::add(&crate::m5966::LOST, 1);
+                let idclass = selector.iter_raw_match_order().any(|c| matches!(c, Component::ID(..) | Component::Class(..)));
+                if idclass {
+                    crate::m5966::add(&crate::m5966::LOST_IDCLASS, 1);
+                }
+            }
+        }
         // Compute ancestor hashes for the bloom filter.
         let mut hashes = [0u32; 4];
         let mut len = 0;

@@ -294,7 +294,18 @@ where
     // Use the bloom filter to fast-reject.
     if let Some(hashes) = hashes {
         if let Some(filter) = context.bloom_filter {
+            // SCRATCH #5966: calls and rejects, all and attribute-in-ancestor.
+            let key = selector.iter_raw_match_order().as_slice().as_ptr() as usize;
+            let attr = crate::m5966::is_flagged(key);
+            crate::m5966::add(&crate::m5966::CALLS, 1);
+            if attr {
+                crate::m5966::add(&crate::m5966::A_CALLS, 1);
+            }
             if !selector_may_match(hashes, filter) {
+                crate::m5966::add(&crate::m5966::REJECTS, 1);
+                if attr {
+                    crate::m5966::add(&crate::m5966::A_REJECTS, 1);
+                }
                 return KleeneValue::False;
             }
         }

@@ -880,6 +880,11 @@ impl ::selectors::SelectorImpl for SelectorImpl {
     type NamespaceUrl = Namespace;
     type BorrowedLocalName = web_atoms::LocalName;
     type BorrowedNamespaceUrl = web_atoms::Namespace;
+
+    // SCRATCH #5966: collect attribute hashes as Gecko does, when asked.
+    fn should_collect_attr_hash(name: &LocalName) -> bool {
+        ::selectors::m5966::attr_on() && !crate::bloom::is_attr_name_excluded_from_filter(name)
+    }
 }
 
 // VIPER-PATCH(selector-names-hook): an embedder's answer about a name.
