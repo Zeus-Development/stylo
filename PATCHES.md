@@ -219,6 +219,8 @@ apart from the packaging files.
 | `registered-custom-transitions` | `stylo`: `servo/animation.rs` | Standard: CSS Properties and Values API 1 section 2.5 animates a registered custom property by its syntax, and CSS Transitions 2 transitions a property whose before and after values interpolate; upstream's `start_transition_if_applicable` takes every custom property as discretely animated (`PropertyDeclarationId::is_discrete_animatable`, its TODO for bug 1885995), so a registered `<length>`, `<color>` or `<number>` never transitioned without `transition-behavior: allow-discrete`. A custom property is now discretely animated only when its two values do not interpolate, which the check that follows decides: registered typed values transition, unregistered and `*` values stay discrete; `transition-property: all` still covers no custom property (the fork's expansion of `all` is longhands only) | `viper-style::cascade fork_patches::registered_transitions` (each syntax at mid-time, from a registered initial value inherited and not, values that do not interpolate, `all`) | Candidate; draft to the owner first | Viper CSS-REGISTER-PROPERTY-1 (PR B) | 10 / 1 |
 | `invalid-selector-css-trim` | `selectors`: `parser.rs` (and its tests) | Standard: CSS Syntax 3 section 4.2's whitespace is space, tab and the newlines, but the source text a forgiving selector list keeps for an invalid selector was trimmed with Rust's `str::trim`, which also drops U+000B, U+0085, U+00A0 and the other Unicode spaces; so the invalid `:is(\x0b\u{FFFD}\nh)` was kept as `\u{FFFD}\nh` and parsed again as the valid `:is(\u{FFFD} h)`; the kept text is now trimmed of CSS whitespace only | `viper-style::cascade serialize_round_trips::an_invalid_selector_keeps_non_css_whitespace` | Candidate; draft to the owner first | Viper FUZZ-CSS-INVALID-SELECTOR-TRIM-1 | 2 / 17 |
 | `animation-sample-values` | `stylo`: `sample_values.rs` (new), `traversal.rs`, `keep_old_style.rs`, `lib.rs` | Performance: an animation sample that moved only the time cascaded the whole element again with its animation levels replaced (`animation-sample-replacements`), substituting and parsing again every `var()` of its rules: about 35 µs per sampled element, half of a measured page's style traversal (Viper #5810, 56 samples of 53 elements before `load`). When the hint holds the animation replacements alone, the element has no eager pseudo-element or visited style, its last style read no unhinted input, neither rule node holds a transitions level, both animations levels declare the same longhands, all among `opacity`, `transform`, `translate`, `rotate` and `scale` (which no other longhand computes from), no important declaration declares one, and `opacity` is not zero before or after, the new style is the last one with the new rule node and the animations level's declarations applied by their longhands' cascade functions; every other element cascades as before. Builds with debug assertions, or the feature `keep-old-style-checked`, cascade each such style anyway and require the same rules and values | `viper-style cascade::document::sample_tests::a_time_only_sample_sets_the_values_without_a_cascade` | Candidate; draft to the owner first | Viper STYLE-TRAVERSAL-COST-1 | 233 / 0 |
+| `var-parse-memo` | `stylo`: `substitution_memo.rs` (new), `properties/mod.rs`, `driver.rs`, `lib.rs` | Performance: every element a `var()` declaration applies to substituted the value and parsed the resulting text again; on a measured page that parse was a quarter of the style traversal (Viper #5810). The parse of a substituted text is a pure function of the text, the longhand or the shorthand it came from, the declaration's URL data and the quirks mode (the `ParserContext`'s only varying inputs), so its outcome is remembered per thread, keyed by those, at most 4,096 entries, emptied at each traversal's start; a text with `attr()`-tainted ranges is parsed each time. Builds with debug assertions, or the feature `keep-old-style-checked`, parse a remembered text again and require the same outcome | `viper-style cascade::document::custom_reuse_tests::nested_var_chains_substitute_and_parse_as_from_scratch` | Candidate; draft to the owner first | Viper STYLE-TRAVERSAL-COST-1 | 158 / 0 |
+| `custom-map-reuse` | `stylo`: `properties/properties.mako.rs`, `matching.rs`, `custom_properties_map.rs` | Performance: a restyle that rebuilt an element's custom-property maps with the old values stored them in a new `Arc`, so the element's damage and every descendant's inherited compare walked the maps value by value (on a measured page about 1,900 entries for each of 803 elements per load; Viper #5810). `finish_restyle` now gives the new primary style the old style's inherited or non-inherited map wherever the two hold the same values in different `Arc`s, before the damage and the children read it; only equal maps are reused, a debug assertion checks it | `viper-style cascade::document::custom_reuse_tests::a_root_restyle_that_keeps_its_custom_properties_restyles_as_from_scratch` | Candidate; draft to the owner first | Viper STYLE-TRAVERSAL-COST-1 | 33 / 0 |
 "Lines" counts added lines in the patched file, comments included, above
 and inside the test module. The `miri` proof is Viper's gate step `miri`, which runs
 `viper-style`'s API tests (selectors over Viper's DOM, through these thin
@@ -3905,7 +3907,10 @@ Problem, change, every spot, the Miri commands and the before/after results:
     never in the set;
   - no important declaration of the rule node declares one of them;
   - `opacity` is not zero before or after: the style adjuster marks a
-    zero-opacity subtree in flags the children inherit.
+    zero-opacity subtree in flags the children inherit;
+  - no declaration of the animations level holds `var()` or a CSS-wide
+    keyword (it holds computed values; the guard keeps the longhand cascade
+    functions' input what they expect in every build).
 
   Every other element cascades as before, and `process_animations` runs
   unchanged on the result. `take_sampled` counts the styles built so, per
@@ -3928,6 +3933,76 @@ Problem, change, every spot, the Miri commands and the before/after results:
   `animation-composition: add` and `accumulate`, a custom-property
   animation), each equal to a restyle from scratch, with every sample test
   running the checked mode.
+- **Commands.** `cargo test -p stylo --features servo --lib`.
+- **Upstream.** Generic, so a candidate; a draft goes to the Viper owner
+  first.
+
+## Patch `var-parse-memo`
+
+- **Problem.** `UnparsedValue::substitute_variables` substitutes a `var()`
+  declaration's references for each element it applies to, then parses the
+  resulting text for the longhand (or its shorthand). Elements that share
+  the referenced values (siblings under one parent, every element a
+  utility class reaches) parse the same text again and again. On a measured
+  page (Viper #5810, Tailwind's `rgb(… / var(--tw-bg-opacity))`, ring and
+  shadow declarations) the re-parse was about a quarter of the style
+  traversal, more than the substitution itself.
+- **Change.** The parse moves into `parse_substituted`, and its outcome (a
+  CSS-wide keyword, the longhand's declaration, or the shorthand's
+  declarations, each possibly invalid) is remembered in
+  `substitution_memo` per thread. The key is the substituted text, the
+  longhand (or the shorthand), the URL data's `Arc` address (the
+  `UrlExtraData` is kept beside the outcome, so the address cannot be
+  reused while the entry lives) and the quirks mode: the parser context's
+  only inputs that vary (origin, rule type and parsing mode are fixed).
+  Every input the substitution read is in the text. A text with
+  `attr()`-tainted ranges is parsed each time, as its taint is a parser
+  input. The memo holds at most 4,096 outcomes (emptied when full) and is
+  emptied when a traversal starts (`driver::traverse_dom`). A shorthand's
+  remembered declarations fill the element's shorthand cache as before,
+  logical longhands mapped by its writing mode.
+- **Checked mode.** In builds with debug assertions, and with the feature
+  `keep-old-style-checked`, a remembered outcome is parsed again and must
+  be equal (a mismatch is reported through `keep_old_style::checked`).
+- **Spots.** `style/substitution_memo.rs` (new), `style/properties/mod.rs`
+  (`substitute_variables` and `parse_substituted`), `style/driver.rs`,
+  `style/lib.rs`.
+- **Fork tests.** None: a cascade needs a `TElement` and a document, which
+  the Viper proofs give.
+- **Viper proof.** `custom_reuse_tests`: nested `var()` chains under a
+  changing base value, the same text under two base URLs, registered
+  lengths under font-size and viewport changes, each equal to a restyle
+  from scratch, with every test running the checked mode.
+- **Commands.** `cargo test -p stylo --features servo --lib`.
+- **Upstream.** Generic, so a candidate; a draft goes to the Viper owner
+  first.
+
+## Patch `custom-map-reuse`
+
+- **Problem.** A restyled element's cascade builds new custom-property maps
+  whenever it applies custom declarations, also when the values come out
+  as before. The servo damage (`compute_style_difference`) then compares
+  the old and new inherited maps value by value, and so does every child,
+  whose inherited map is the parent's new `Arc`: on a measured page (Viper
+  #5810) 803 elements per load compared about 1,900 equal entries each,
+  11 ms; only about 11 of them built a map themselves.
+- **Change.** `finish_restyle`, before the damage and before the children
+  cascade, gives the new primary style the old style's inherited and
+  non-inherited maps wherever the two are not one `Arc` but hold the same
+  values (`ComputedValues::reuse_equal_custom_properties`, a copy of the
+  style with the old maps). The children then inherit the old `Arc`, and
+  their compares are pointer compares. Only equal maps are reused (the
+  maps' own `PartialEq`, which is order-aware), so values never change; a
+  debug assertion checks the copy's maps against the replaced ones.
+  `CustomPropertiesMap::ptr_eq` is added.
+- **Spots.** `style/properties/properties.mako.rs`, `style/matching.rs`,
+  `style/custom_properties_map.rs`.
+- **Fork tests.** None: as above.
+- **Viper proof.** `custom_reuse_tests`: a root restyle that keeps its 200
+  custom properties, then one value changed deep in the set and one
+  removed; a registered `<length>` in `em` under a font-size change and one
+  in `vw` under a viewport change (no equal map); each equal to a restyle
+  from scratch.
 - **Commands.** `cargo test -p stylo --features servo --lib`.
 - **Upstream.** Generic, so a candidate; a draft goes to the Viper owner
   first.
