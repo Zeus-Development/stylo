@@ -734,17 +734,46 @@ pub struct AncestorHashes {
     pub packed_hashes: [u32; 3],
 }
 
+// VIPER-PATCH(bloom-attr-hashes-last): which hashes a pass of
+// `collect_selector_hashes` takes.
+/// The hashes a pass collects: every kind as it comes, every kind but
+/// attribute names, or attribute names alone.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum HashPass {
+    /// Every kind, in component order.
+    All,
+    /// Every kind but attribute names.
+    NoAttributes,
+    /// Attribute names alone.
+    Attributes,
+}
+
 pub(crate) fn collect_selector_hashes<'a, Impl: SelectorImpl, Iter>(
     iter: Iter,
     quirks_mode: QuirksMode,
     hashes: &mut [u32; 4],
     len: &mut usize,
     create_inner_iterator: fn(&'a Selector<Impl>) -> Iter,
+    pass: HashPass,
 ) -> bool
 where
     Iter: Iterator<Item = &'a Component<Impl>>,
 {
     for component in iter {
+        // VIPER-PATCH(bloom-attr-hashes-last): the pass's kinds only.
+        let attribute = matches!(
+            *component,
+            Component::AttributeInNoNamespace { .. }
+                | Component::AttributeInNoNamespaceExists { .. }
+                | Component::AttributeOther(..)
+        );
+        let nested = matches!(*component, Component::Is(..) | Component::Where(..));
+        if !nested
+            && ((pass == HashPass::NoAttributes && attribute)
+                || (pass == HashPass::Attributes && !attribute))
+        {
+            continue;
+        }
         let hash = match *component {
             Component::LocalName(LocalName {
                 ref name,
@@ -807,6 +836,7 @@ where
                         hashes,
                         len,
                         create_inner_iterator,
+                        pass,
                     )
                 {
                     return false;
@@ -830,13 +860,14 @@ fn collect_ancestor_hashes<Impl: SelectorImpl>(
     quirks_mode: QuirksMode,
     hashes: &mut [u32; 4],
     len: &mut usize,
+    pass: HashPass,
 ) -> bool {
     loop {
         while let Some(item) = iter.next() {
             if let Component::Is(list) | Component::Where(list) = item {
                 let slice = list.slice();
                 if slice.len() == 1
-                    && !collect_ancestor_hashes(slice[0].iter(), quirks_mode, hashes, len)
+                    && !collect_ancestor_hashes(slice[0].iter(), quirks_mode, hashes, len, pass)
                 {
                     return false;
                 }
@@ -860,9 +891,14 @@ fn collect_ancestor_hashes<Impl: SelectorImpl>(
         }
     }
 
-    collect_selector_hashes(AncestorIter(iter), quirks_mode, hashes, len, |s| {
-        AncestorIter(s.iter())
-    })
+    collect_selector_hashes(
+        AncestorIter(iter),
+        quirks_mode,
+        hashes,
+        len,
+        |s| AncestorIter(s.iter()),
+        pass,
+    )
 }
 
 impl AncestorHashes {
@@ -870,7 +906,24 @@ impl AncestorHashes {
         // Compute ancestor hashes for the bloom filter.
         let mut hashes = [0u32; 4];
         let mut len = 0;
-        collect_ancestor_hashes(selector.iter(), quirks_mode, &mut hashes, &mut len);
+        // VIPER-PATCH(bloom-attr-hashes-last): attribute names take only the
+        // slots the other kinds leave, so collecting them never displaces a
+        // type, id, class or namespace hash the selector kept without them.
+        if collect_ancestor_hashes(
+            selector.iter(),
+            quirks_mode,
+            &mut hashes,
+            &mut len,
+            HashPass::NoAttributes,
+        ) {
+            collect_ancestor_hashes(
+                selector.iter(),
+                quirks_mode,
+                &mut hashes,
+                &mut len,
+                HashPass::Attributes,
+            );
+        }
         debug_assert!(len <= 4);
 
         // Now, pack the fourth hash (if it exists) into the upper byte of each of
@@ -4245,6 +4298,12 @@ pub mod tests {
         type BorrowedNamespaceUrl = DummyAtom;
         type NonTSPseudoClass = PseudoClass;
         type PseudoElement = PseudoElement;
+
+        // VIPER-PATCH(bloom-attr-hashes-last): the test impl collects
+        // attribute names, as the servo and Gecko impls do.
+        fn should_collect_attr_hash(_name: &DummyAtom) -> bool {
+            true
+        }
     }
 
     #[derive(Clone, Debug, Default, Eq, Hash, PartialEq)]
@@ -4517,6 +4576,59 @@ pub mod tests {
         a << 20 | b << 10 | c
     }
 
+    // VIPER-PATCH(bloom-attr-hashes-last)
+    #[test]
+    fn attribute_hashes_take_only_the_slots_the_other_kinds_leave() {
+        // The kept hashes of `selector`, and those of a collection without
+        // attribute names, from one parse (the test atoms hash by address).
+        fn hashes(selector: &str) -> (Vec<u32>, Vec<u32>) {
+            let list = parse(selector).unwrap();
+            let selector = &list.slice()[0];
+            let ancestor = AncestorHashes::new(selector, QuirksMode::NoQuirks);
+            let mut kept: Vec<u32> = ancestor
+                .packed_hashes
+                .iter()
+                .map(|h| h & BLOOM_HASH_MASK)
+                .collect();
+            kept.push(ancestor.fourth_hash());
+            kept.retain(|h| *h != 0);
+            let mut before = [0u32; 4];
+            let mut len = 0;
+            collect_ancestor_hashes(
+                selector.iter(),
+                QuirksMode::NoQuirks,
+                &mut before,
+                &mut len,
+                HashPass::NoAttributes,
+            );
+            (kept, before[..len].to_vec())
+        }
+        // A free slot takes the attribute name.
+        let (kept, before) = hashes("[data-x] .a .subject");
+        assert_eq!((kept.len(), before.len()), (2, 1));
+        let (kept, before) = hashes("div:is([data-y]) > .subject");
+        assert_eq!((kept.len(), before.len()), (2, 1));
+        // A nearer attribute never displaces a farther class: the four
+        // slots stay the type and class hashes, where the nearest-first order
+        // gave `.a`'s to `data-x`.
+        let (kept, before) = hashes(".a .b span em [data-x] .subject");
+        assert_eq!(kept, before);
+        assert_eq!(kept.len(), 4);
+        for selector in [
+            "[data-x] .a .subject",
+            "#i [lang] .c > p .subject",
+            "table:is([rules]) > tbody > tr > :is(td, th)",
+            "[a][b][c][d][e] .subject",
+            ".a [b] #c [d] .e .subject",
+        ] {
+            let (kept, before) = hashes(selector);
+            assert!(
+                before.iter().all(|h| kept.contains(h)),
+                "{selector}: {before:?} not in {kept:?}"
+            );
+        }
+    }
+
     #[test]
     fn test_ancestor_hashes_in_subject_position() {
         fn ancestor_hash_count(selector: &str) -> usize {
@@ -4529,6 +4641,7 @@ pub mod tests {
                 QuirksMode::NoQuirks,
                 &mut hashes,
                 &mut len,
+                HashPass::All,
             );
             len
         }

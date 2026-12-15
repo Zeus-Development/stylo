@@ -880,6 +880,16 @@ impl ::selectors::SelectorImpl for SelectorImpl {
     type NamespaceUrl = Namespace;
     type BorrowedLocalName = web_atoms::LocalName;
     type BorrowedNamespaceUrl = web_atoms::Namespace;
+
+    // VIPER-PATCH(bloom-attr-hashes-last): the style bloom filter holds every
+    // ancestor's attribute names but `class`, `id` and `style`
+    // (`bloom::each_relevant_element_hash`), so a selector with an
+    // attribute in an ancestor compound can fast-reject on its name, as the
+    // other build's selectors do; the names take only the slots the other
+    // kinds leave (`AncestorHashes::new`).
+    fn should_collect_attr_hash(name: &LocalName) -> bool {
+        !crate::bloom::is_attr_name_excluded_from_filter(name)
+    }
 }
 
 // VIPER-PATCH(selector-names-hook): an embedder's answer about a name.

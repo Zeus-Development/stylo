@@ -221,6 +221,7 @@ apart from the packaging files.
 | `animation-sample-values` | `stylo`: `sample_values.rs` (new), `traversal.rs`, `keep_old_style.rs`, `lib.rs` | Performance: an animation sample that moved only the time cascaded the whole element again with its animation levels replaced (`animation-sample-replacements`), substituting and parsing again every `var()` of its rules: about 35 µs per sampled element, half of a measured page's style traversal (Viper #5810, 56 samples of 53 elements before `load`). When the hint holds the animation replacements alone, the element has no eager pseudo-element or visited style, its last style read no unhinted input, neither rule node holds a transitions level, both animations levels declare the same longhands, all among `opacity`, `transform`, `translate`, `rotate` and `scale` (which no other longhand computes from), no important declaration declares one, and `opacity` is not zero before or after, the new style is the last one with the new rule node and the animations level's declarations applied by their longhands' cascade functions; every other element cascades as before. Builds with debug assertions, or the feature `keep-old-style-checked`, cascade each such style anyway and require the same rules and values | `viper-style cascade::document::sample_tests::a_time_only_sample_sets_the_values_without_a_cascade` | Candidate; draft to the owner first | Viper STYLE-TRAVERSAL-COST-1 | 233 / 0 |
 | `var-parse-memo` | `stylo`: `substitution_memo.rs` (new), `properties/mod.rs`, `driver.rs`, `lib.rs` | Performance: every element a `var()` declaration applies to substituted the value and parsed the resulting text again; on a measured page that parse was a quarter of the style traversal (Viper #5810). The parse of a substituted text is a pure function of the text, the longhand or the shorthand it came from, the declaration's URL data and the quirks mode (the `ParserContext`'s only varying inputs), so its outcome is remembered per thread, keyed by those, at most 4,096 entries, emptied at each traversal's start; a text with `attr()`-tainted ranges is parsed each time. Builds with debug assertions, or the feature `keep-old-style-checked`, parse a remembered text again and require the same outcome | `viper-style cascade::document::custom_reuse_tests::nested_var_chains_substitute_and_parse_as_from_scratch` | Candidate; draft to the owner first | Viper STYLE-TRAVERSAL-COST-1 | 158 / 0 |
 | `custom-map-reuse` | `stylo`: `properties/properties.mako.rs`, `matching.rs`, `custom_properties_map.rs` | Performance: a restyle that rebuilt an element's custom-property maps with the old values stored them in a new `Arc`, so the element's damage and every descendant's inherited compare walked the maps value by value (on a measured page about 1,900 entries for each of 803 elements per load; Viper #5810). `finish_restyle` now gives the new primary style the old style's inherited or non-inherited map wherever the two hold the same values in different `Arc`s, before the damage and the children read it; only equal maps are reused, a debug assertion checks it | `viper-style cascade::document::custom_reuse_tests::a_root_restyle_that_keeps_its_custom_properties_restyles_as_from_scratch` | Candidate; draft to the owner first | Viper STYLE-TRAVERSAL-COST-1 | 33 / 0 |
+| `bloom-attr-hashes-last` | `selectors`: `parser.rs`, `relative_selector/filter.rs`; `stylo`: `servo/selector_parser.rs` | Performance: the style bloom filter holds every ancestor's attribute names but `class`, `id` and `style` (`each_relevant_element_hash`), yet the servo `SelectorImpl` collected no attribute name into a selector's ancestor hashes (`should_collect_attr_hash` defaulted to false; only the other build's impl overrides it), so a selector with an attribute in an ancestor compound never fast-rejected on it (Viper #5966: on a measured page 3,380 checks per load rejected 7.6% of the time, 100% with the names). The servo impl now collects them as the other build's does, and `AncestorHashes::new` collects in two passes, every other kind first and attribute names into the slots left, so no selector loses a type, id, class or namespace hash it kept (27 corpus selectors would have under the nearest-first order). The relative-selector filter keeps one pass | `selectors` `parser::tests::attribute_hashes_take_only_the_slots_the_other_kinds_leave`; Viper `viper-style` attribute-in-ancestor matching tests | Candidate; draft to the owner first | Viper STYLE-BLOOM-ATTR-HASHES-1 | 100 / 40 |
 "Lines" counts added lines in the patched file, comments included, above
 and inside the test module. The `miri` proof is Viper's gate step `miri`, which runs
 `viper-style`'s API tests (selectors over Viper's DOM, through these thin
@@ -4004,6 +4005,40 @@ Problem, change, every spot, the Miri commands and the before/after results:
   in `vw` under a viewport change (no equal map); each equal to a restyle
   from scratch.
 - **Commands.** `cargo test -p stylo --features servo --lib`.
+- **Upstream.** Generic, so a candidate; a draft goes to the Viper owner
+  first.
+
+## Patch `bloom-attr-hashes-last`
+
+- **Problem.** The style bloom filter holds each ancestor's local name,
+  namespace, id, classes and every attribute name but `class`, `id` and
+  `style` (`bloom::each_relevant_element_hash`). A selector's ancestor
+  hashes (`AncestorHashes`, at most four) take an attribute name only when
+  `SelectorImpl::should_collect_attr_hash` says so. Its default is `false`,
+  and only the other build's impl overrides it, so in a servo build a
+  selector such as `table:is([rules=…]) > … > :is(td, th)` never
+  fast-rejected on its attribute: Viper #5966 measured about 3,380 checks
+  per load on one page rejected 7.6% of the time, against 100% with the
+  names collected. The filter's cost of holding the names was paid anyway.
+- **Change.** The servo `SelectorImpl` collects every attribute name but
+  `class`, `id` and `style`, as the other build's does. So that no selector
+  loses a hash it kept, `AncestorHashes::new` collects in two passes
+  (`HashPass`): every kind but attribute names, as before, then attribute
+  names into the slots left. With one nearest-first pass a nearer attribute
+  took the slot of a farther id or class (27 selectors of a measured
+  corpus). The relative-selector filter (`fast_reject`) keeps its one pass.
+- **Spots.** `selectors/parser.rs` (`HashPass`, `collect_selector_hashes`,
+  `collect_ancestor_hashes`, `AncestorHashes::new`, the test impl and its
+  test), `selectors/relative_selector/filter.rs`,
+  `style/servo/selector_parser.rs`.
+- **Fork tests.** `selectors`
+  `parser::tests::attribute_hashes_take_only_the_slots_the_other_kinds_leave`:
+  a free slot takes the name, a nearer attribute displaces no farther class,
+  and every selector's kept hashes are a superset of those without names.
+- **Viper proof.** viper-style's attribute-in-ancestor matching tests
+  (`[attr]`, `[attr=v]`, `[attr=v i]`, namespaced attributes), each equal to
+  a restyle from scratch.
+- **Commands.** `cargo test -p selectors --lib`.
 - **Upstream.** Generic, so a candidate; a draft goes to the Viper owner
   first.
 

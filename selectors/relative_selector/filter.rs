@@ -7,7 +7,7 @@ use rustc_hash::FxHashMap;
 
 use crate::bloom::BloomFilter;
 use crate::context::QuirksMode;
-use crate::parser::{collect_selector_hashes, RelativeSelector, RelativeSelectorMatchHint};
+use crate::parser::{collect_selector_hashes, HashPass, RelativeSelector, RelativeSelectorMatchHint};
 use crate::tree::{Element, OpaqueElement};
 use crate::SelectorImpl;
 
@@ -73,6 +73,8 @@ fn fast_reject<Impl: SelectorImpl>(
         &mut hashes,
         &mut len,
         |s| s.iter(),
+        // VIPER-PATCH(bloom-attr-hashes-last): this filter keeps the order.
+        HashPass::All,
     );
     for i in 0..len {
         if !filter.might_contain_hash(hashes[i]) {
