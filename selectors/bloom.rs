@@ -15,6 +15,24 @@ const KEY_SIZE: usize = 12;
 const ARRAY_SIZE: usize = 1 << KEY_SIZE;
 const KEY_MASK: u32 = (1 << KEY_SIZE) - 1;
 
+/// VIPER-PATCH(precomputed-hash-mix): a bijective 64-bit finalizer
+/// (MurmurHash3's `fmix64`) for a precomputed hash. A string_cache atom of
+/// seven bytes or less is stored inline, and its precomputed hash is those
+/// packed bytes (tag and length in the low byte, the first character in the
+/// next): names of one length and first character share every bit a hash
+/// table takes its bucket and its tag from. Mixed, every output bit depends
+/// on every input bit, and as a bijection it loses nothing for the hashes
+/// that are already good (dynamic and static atoms, Gecko's).
+#[inline]
+pub fn mix_hash(hash: u64) -> u64 {
+    let mut x = hash;
+    x ^= x >> 33;
+    x = x.wrapping_mul(0xff51_afd7_ed55_8ccd);
+    x ^= x >> 33;
+    x = x.wrapping_mul(0xc4ce_b9fe_1a85_ec53);
+    x ^ (x >> 33)
+}
+
 /// A counting Bloom filter with 8-bit counters.
 pub type BloomFilter = CountingBloomFilter<BloomStorageU8>;
 

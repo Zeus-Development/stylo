@@ -221,6 +221,7 @@ apart from the packaging files.
 | `animation-sample-values` | `stylo`: `sample_values.rs` (new), `traversal.rs`, `keep_old_style.rs`, `lib.rs` | Performance: an animation sample that moved only the time cascaded the whole element again with its animation levels replaced (`animation-sample-replacements`), substituting and parsing again every `var()` of its rules: about 35 µs per sampled element, half of a measured page's style traversal (Viper #5810, 56 samples of 53 elements before `load`). When the hint holds the animation replacements alone, the element has no eager pseudo-element or visited style, its last style read no unhinted input, neither rule node holds a transitions level, both animations levels declare the same longhands, all among `opacity`, `transform`, `translate`, `rotate` and `scale` (which no other longhand computes from), no important declaration declares one, and `opacity` is not zero before or after, the new style is the last one with the new rule node and the animations level's declarations applied by their longhands' cascade functions; every other element cascades as before. Builds with debug assertions, or the feature `keep-old-style-checked`, cascade each such style anyway and require the same rules and values | `viper-style cascade::document::sample_tests::a_time_only_sample_sets_the_values_without_a_cascade` | Candidate; draft to the owner first | Viper STYLE-TRAVERSAL-COST-1 | 233 / 0 |
 | `var-parse-memo` | `stylo`: `substitution_memo.rs` (new), `properties/mod.rs`, `driver.rs`, `lib.rs` | Performance: every element a `var()` declaration applies to substituted the value and parsed the resulting text again; on a measured page that parse was a quarter of the style traversal (Viper #5810). The parse of a substituted text is a pure function of the text, the longhand or the shorthand it came from, the declaration's URL data and the quirks mode (the `ParserContext`'s only varying inputs), so its outcome is remembered per thread, keyed by those, at most 4,096 entries, emptied at each traversal's start; a text with `attr()`-tainted ranges is parsed each time. Builds with debug assertions, or the feature `keep-old-style-checked`, parse a remembered text again and require the same outcome | `viper-style cascade::document::custom_reuse_tests::nested_var_chains_substitute_and_parse_as_from_scratch` | Candidate; draft to the owner first | Viper STYLE-TRAVERSAL-COST-1 | 158 / 0 |
 | `custom-map-reuse` | `stylo`: `properties/properties.mako.rs`, `matching.rs`, `custom_properties_map.rs` | Performance: a restyle that rebuilt an element's custom-property maps with the old values stored them in a new `Arc`, so the element's damage and every descendant's inherited compare walked the maps value by value (on a measured page about 1,900 entries for each of 803 elements per load; Viper #5810). `finish_restyle` now gives the new primary style the old style's inherited or non-inherited map wherever the two hold the same values in different `Arc`s, before the damage and the children read it; only equal maps are reused, a debug assertion checks it | `viper-style cascade::document::custom_reuse_tests::a_root_restyle_that_keeps_its_custom_properties_restyles_as_from_scratch` | Candidate; draft to the owner first | Viper STYLE-TRAVERSAL-COST-1 | 33 / 0 |
+| `precomputed-hash-mix` | `selectors`: `bloom.rs` (`mix_hash`); `stylo`: `selector_map.rs` (with its test) | Performance: `PrecomputedHasher` passed a precomputed hash through as it was, and a string_cache atom of seven bytes or less is stored inline, its precomputed hash being its packed bytes. Short names of one length and first character so shared hashbrown's bucket bits and its 7-bit tag in every precomputed-hash map (the selector map's id, class and local-name buckets, the invalidation maps, the stylesheet invalidation set, the custom-property maps): a map of n of them took O(n^2) to build and each lookup walked one probe chain (on a 24,000-rule sheet of `.c<k> .k<i>` rules, 461 probe groups per lookup and 97% of a 5.4 s restyle; Viper #5977). The hasher now applies `mix_hash`, a bijective 64-bit finalizer (MurmurHash3's `fmix64`), in `write_u64` and `write_u32` | `stylo` `selector_map::precomputed_hashes_of_short_names_spread`; Viper's print-media sheet fixture | Report pending (owner, own words); servo/stylo's `main` has the same hasher | Viper STYLO-ATOM-HASH-MIX-1 | 28 / 79 |
 "Lines" counts added lines in the patched file, comments included, above
 and inside the test module. The `miri` proof is Viper's gate step `miri`, which runs
 `viper-style`'s API tests (selectors over Viper's DOM, through these thin
@@ -4006,6 +4007,44 @@ Problem, change, every spot, the Miri commands and the before/after results:
 - **Commands.** `cargo test -p stylo --features servo --lib`.
 - **Upstream.** Generic, so a candidate; a draft goes to the Viper owner
   first.
+
+## Patch `precomputed-hash-mix`
+
+- **Problem.** `PrecomputedHasher`, the hasher of every
+  `PrecomputedHashMap`, `PrecomputedHashSet` and the custom-property maps,
+  passes the key's precomputed hash through unchanged. string_cache stores
+  an atom of seven bytes or less inline (static-set names too, as its
+  code generator packs them), and such an atom's `get_hash` is the packed
+  data itself: the tag and length in the low byte, then the characters.
+  hashbrown takes the bucket from the low bits and the 7-bit tag from the
+  top seven, which are zero for names under seven bytes. So short names of
+  one length and first character share one probe chain and one tag. On
+  Viper #5977's fixture (a sheet of `.c<i % 50> .k<i>` rules) the selector
+  map's class bucket and the invalidation class map probed 461 and 250
+  groups per operation at 24,000 rules, and the stylesheet invalidation
+  set's `active` counts 429: 931 of 1,026 ms of a forced pass and 5,197 of
+  5,351 ms of the first restyle after the sheet's switch, growing about
+  4.7x when the rules doubled. On the recorded pages the chains stayed
+  short (1.0 to 1.6 groups per operation, at most 18), but every tag-name
+  lookup compared 3 to 13 keys where one would do.
+- **Change.** `selectors::bloom::mix_hash`, MurmurHash3's 64-bit finalizer
+  (two multiplies, three shift-xors), a bijection, so dynamic and static
+  atoms' hashes and Gecko's lose nothing. `PrecomputedHasher::write_u64`
+  stores the mixed hash, and `write_u32` the mixed widened one. No code
+  computes or compares a precomputed map hash outside the `Hasher` path:
+  the fork has no `raw_entry`, `from_hash`, `hash_one` or stored map hash;
+  `sharing`'s class-list sort by `get_hash` and `dom_apis`' subtree filter
+  key (`hash_for_bloom_filter`, which must match Gecko's C++) read the
+  atom's own hash and are no map's.
+- **Spots.** `selectors/bloom.rs`, `style/selector_map.rs`.
+- **Fork tests.** `selector_map::precomputed_hashes_of_short_names_spread`:
+  `k0` to `k23999` and about 3,500 utility-class names over a 32k-bucket
+  table, at most 10 and 4 keys in one bucket, every 7-bit tag taken.
+- **Viper proof.** The print-media sheet fixture at 6k, 12k and 24k rules,
+  before and after, and an ignored release test of it.
+- **Commands.** `cargo test -p stylo --features servo --lib`.
+- **Upstream.** servo/stylo's `main` has the same hasher (read only).
+  Report pending (owner, own words).
 
 ## Retired patches
 

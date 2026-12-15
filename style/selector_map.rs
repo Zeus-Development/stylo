@@ -24,7 +24,13 @@ use std::collections::{HashMap, HashSet};
 use std::hash::{BuildHasherDefault, Hash, Hasher};
 
 /// A hasher implementation that doesn't hash anything, because it expects its
-/// input to be a suitable u64 or u32 hash.
+/// input to be a precomputed u64 or u32 hash.
+///
+/// VIPER-PATCH(precomputed-hash-mix): it mixes that hash
+/// (`selectors::bloom::mix_hash`), since an inline string_cache atom's
+/// precomputed hash is its packed bytes: short names of one length and first
+/// character would share hashbrown's bucket bits and its 7-bit tag, so a map
+/// of n of them took O(n^2) to build and each lookup walked one probe chain.
 #[derive(Default)]
 pub struct PrecomputedHasher {
     hash: u64,
@@ -76,7 +82,8 @@ impl Hasher for PrecomputedHasher {
         debug_assert!(!self.initialized);
         debug_assert_eq!(self.hash, 0);
         let extended = i as u64;
-        self.hash = (extended << 32) | extended;
+        // VIPER-PATCH(precomputed-hash-mix): mixed.
+        self.hash = selectors::bloom::mix_hash((extended << 32) | extended);
         #[cfg(debug_assertions)]
         {
             self.initialized = true;
@@ -88,7 +95,8 @@ impl Hasher for PrecomputedHasher {
         #[cfg(debug_assertions)]
         debug_assert!(!self.initialized);
         debug_assert_eq!(self.hash, 0);
-        self.hash = i;
+        // VIPER-PATCH(precomputed-hash-mix): mixed.
+        self.hash = selectors::bloom::mix_hash(i);
         #[cfg(debug_assertions)]
         {
             self.initialized = true;
@@ -1038,6 +1046,84 @@ impl<V> MaybeCaseInsensitiveHashMap<Atom, V> {
             self.0.get(key)
         }
     }
+}
+
+// VIPER-PATCH(precomputed-hash-mix): short names spread over a table as
+// long ones do.
+#[test]
+fn precomputed_hashes_of_short_names_spread() {
+    use std::hash::BuildHasher;
+    // The largest bucket of a 32k-bucket table, and how many of the 128
+    // 7-bit tags the names take.
+    fn spread(names: &[String]) -> (usize, usize) {
+        const BUCKETS: u64 = 1 << 15;
+        let hasher = BuildHasherDefault::<PrecomputedHasher>::default();
+        let mut buckets = vec![0usize; BUCKETS as usize];
+        let mut tags = [false; 128];
+        for name in names {
+            let hash = hasher.hash_one(Atom::from(name.as_str()));
+            buckets[(hash & (BUCKETS - 1)) as usize] += 1;
+            tags[(hash >> 57) as usize] = true;
+        }
+        let max = *buckets.iter().max().unwrap();
+        (max, tags.iter().filter(|t| **t).count())
+    }
+    // 24,000 names of at most six bytes, nearly all of one first character:
+    // unmixed, they fell into five buckets with one tag.
+    let ks: Vec<String> = (0..24_000).map(|i| format!("k{i}")).collect();
+    let (max, tags) = spread(&ks);
+    assert!(max <= 10, "{max} in one bucket");
+    assert_eq!(tags, 128);
+    // Utility-class names, short and long.
+    let mut utility = Vec::new();
+    for prefix in [
+        "p",
+        "px",
+        "py",
+        "pt",
+        "pb",
+        "pl",
+        "pr",
+        "m",
+        "mx",
+        "my",
+        "mt",
+        "mb",
+        "ml",
+        "mr",
+        "w",
+        "h",
+        "gap",
+        "top",
+        "left",
+        "z",
+        "inset",
+        "basis",
+        "order",
+        "col-span",
+        "row-span",
+        "grid-cols",
+        "space-x",
+        "space-y",
+        "text",
+        "leading",
+        "rounded",
+        "border",
+        "opacity",
+    ] {
+        for value in (0..=96).map(|v| v.to_string()).chain(
+            [
+                "px", "auto", "full", "screen", "xs", "sm", "md", "lg", "xl", "2xl",
+            ]
+            .iter()
+            .map(|v| v.to_string()),
+        ) {
+            utility.push(format!("{prefix}-{value}"));
+        }
+    }
+    let (max, tags) = spread(&utility);
+    assert!(max <= 4, "{max} in one bucket");
+    assert_eq!(tags, 128);
 }
 
 #[test]
