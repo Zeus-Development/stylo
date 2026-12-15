@@ -33,6 +33,19 @@ pub fn mix_hash(hash: u64) -> u64 {
     x ^ (x >> 33)
 }
 
+/// VIPER-PATCH(bloom-hash-mix): the filter key of a name's 32-bit
+/// precomputed hash, [`mix_hash`] of it folded to 32 bits. Both ends take
+/// it: the selector's ancestor hashes (`parser::collect_selector_hashes`)
+/// and the element hashes pushed in (the style crate's
+/// `each_relevant_element_hash`). Unmixed, an inline atom's 32-bit hash
+/// keeps its length and first character in the bits the filter's first key
+/// reads, and the 24-bit mask drops a short name's third character.
+#[inline]
+pub fn mix_bloom_hash(hash: u32) -> u32 {
+    let mixed = mix_hash(hash as u64);
+    (mixed >> 32) as u32 ^ mixed as u32
+}
+
 /// A counting Bloom filter with 8-bit counters.
 pub type BloomFilter = CountingBloomFilter<BloomStorageU8>;
 

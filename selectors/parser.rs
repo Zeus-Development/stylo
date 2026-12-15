@@ -816,7 +816,9 @@ where
             _ => continue,
         };
 
-        hashes[*len] = hash & BLOOM_HASH_MASK;
+        // VIPER-PATCH(bloom-hash-mix): the filter key, mixed as the element
+        // hashes pushed in are.
+        hashes[*len] = crate::bloom::mix_bloom_hash(hash) & BLOOM_HASH_MASK;
         *len += 1;
         if *len == hashes.len() {
             return false;

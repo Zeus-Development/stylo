@@ -222,6 +222,7 @@ apart from the packaging files.
 | `var-parse-memo` | `stylo`: `substitution_memo.rs` (new), `properties/mod.rs`, `driver.rs`, `lib.rs` | Performance: every element a `var()` declaration applies to substituted the value and parsed the resulting text again; on a measured page that parse was a quarter of the style traversal (Viper #5810). The parse of a substituted text is a pure function of the text, the longhand or the shorthand it came from, the declaration's URL data and the quirks mode (the `ParserContext`'s only varying inputs), so its outcome is remembered per thread, keyed by those, at most 4,096 entries, emptied at each traversal's start; a text with `attr()`-tainted ranges is parsed each time. Builds with debug assertions, or the feature `keep-old-style-checked`, parse a remembered text again and require the same outcome | `viper-style cascade::document::custom_reuse_tests::nested_var_chains_substitute_and_parse_as_from_scratch` | Candidate; draft to the owner first | Viper STYLE-TRAVERSAL-COST-1 | 158 / 0 |
 | `custom-map-reuse` | `stylo`: `properties/properties.mako.rs`, `matching.rs`, `custom_properties_map.rs` | Performance: a restyle that rebuilt an element's custom-property maps with the old values stored them in a new `Arc`, so the element's damage and every descendant's inherited compare walked the maps value by value (on a measured page about 1,900 entries for each of 803 elements per load; Viper #5810). `finish_restyle` now gives the new primary style the old style's inherited or non-inherited map wherever the two hold the same values in different `Arc`s, before the damage and the children read it; only equal maps are reused, a debug assertion checks it | `viper-style cascade::document::custom_reuse_tests::a_root_restyle_that_keeps_its_custom_properties_restyles_as_from_scratch` | Candidate; draft to the owner first | Viper STYLE-TRAVERSAL-COST-1 | 33 / 0 |
 | `precomputed-hash-mix` | `selectors`: `bloom.rs` (`mix_hash`); `stylo`: `selector_map.rs` (with its test) | Performance: `PrecomputedHasher` passed a precomputed hash through as it was, and a string_cache atom of seven bytes or less is stored inline, its precomputed hash being its packed bytes. Short names of one length and first character so shared hashbrown's bucket bits and its 7-bit tag in every precomputed-hash map (the selector map's id, class and local-name buckets, the invalidation maps, the stylesheet invalidation set, the custom-property maps): a map of n of them took O(n^2) to build and each lookup walked one probe chain (on a 24,000-rule sheet of `.c<k> .k<i>` rules, 461 probe groups per lookup and 97% of a 5.4 s restyle; Viper #5977). The hasher now applies `mix_hash`, a bijective 64-bit finalizer (MurmurHash3's `fmix64`), in `write_u64` and `write_u32` | `stylo` `selector_map::precomputed_hashes_of_short_names_spread`; Viper's print-media sheet fixture | Report pending (owner, own words); servo/stylo's `main` has the same hasher | Viper STYLO-ATOM-HASH-MIX-1 | 28 / 79 |
+| `bloom-hash-mix` | `selectors`: `bloom.rs` (`mix_bloom_hash`), `parser.rs`; `stylo`: `bloom.rs` (with its tests) | Performance: the ancestor filter's keys are a name's 32-bit precomputed hash, for an inline string_cache atom the two halves of its packed bytes folded together, so a short name's first key carried only its length and first character and the 24-bit mask dropped a three-byte name's last one: short absent names were rejected 90.2% to 100% of the time on the measured pages, long ones 100% (Viper #5977). Both ends now take `mix_bloom_hash`, `precomputed-hash-mix`'s `mix_hash` folded to 32 bits: the selectors' ancestor hashes (`collect_selector_hashes`, which the relative-selector filter shares) and the element hashes pushed in (`each_relevant_element_hash`, which `StyleBloom` and Gecko's relative-selector filter share) | `stylo` `bloom::bloom_hash_mix_tests` | Report pending (owner, own words) | Viper STYLO-ATOM-HASH-MIX-1 | 19 / 75 |
 "Lines" counts added lines in the patched file, comments included, above
 and inside the test module. The `miri` proof is Viper's gate step `miri`, which runs
 `viper-style`'s API tests (selectors over Viper's DOM, through these thin
@@ -4045,6 +4046,40 @@ Problem, change, every spot, the Miri commands and the before/after results:
 - **Commands.** `cargo test -p stylo --features servo --lib`.
 - **Upstream.** servo/stylo's `main` has the same hasher (read only).
   Report pending (owner, own words).
+
+## Patch `bloom-hash-mix`
+
+- **Problem.** The ancestor Bloom filter takes two 12-bit keys from the
+  low 24 bits of a name's 32-bit precomputed hash. For a string_cache atom
+  of seven bytes or less that hash is the packed bytes' two halves folded
+  together, so a name of up to three bytes has its length and the first
+  character's low four bits as its first key, and the 24-bit mask drops its
+  third character (`abc` and `abd` are one key pair). On Viper #5977's
+  recorded pages, selector names on no ancestor were rejected 100% of the
+  time when long and 90.2% (corpus-11), 97.3% (corpus-9), 98.1% (weather)
+  and 99.3% (corpus-2) when short; a filter fed mixed hashes rejected them
+  all, up to 0.65% more checks fast-rejected.
+- **Change.** `selectors::bloom::mix_bloom_hash` (the hasher patch's
+  `mix_hash`, folded to 32 bits) at both ends: `collect_selector_hashes`
+  stores the mixed key of each ancestor name (the rule and revalidation
+  selectors' `AncestorHashes`, the scope bounds' and the relative-selector
+  filter's fast reject all collect there), and
+  `each_relevant_element_hash` mixes each element hash it gives
+  (`StyleBloom`'s push and pop, and Gecko's
+  `add_element_unique_hashes`). The style-sharing cache and revalidation
+  read the same filter with the same `AncestorHashes`. `dom_apis`' subtree
+  filter keys (`hash_for_bloom_filter`) are another filter, whose other end
+  is Gecko's C++, and stay unmixed.
+- **Spots.** `selectors/bloom.rs`, `selectors/parser.rs`, `style/bloom.rs`.
+- **Fork tests.** `bloom::bloom_hash_mix_tests`: a parsed selector's
+  ancestor keys are the element end's keys of its names; with `k0` to `k29`
+  as ancestors, at most 5 of the 970 selectors `.k30 .x` to `.k999 .x`
+  pass the filter, as with long names, and the ancestors' own selectors
+  all pass.
+- **Viper proof.** The all-rows A/B and the fast-reject rates per row,
+  before and after (#5977).
+- **Commands.** `cargo test -p stylo --features servo --lib`.
+- **Upstream.** Report pending (owner, own words).
 
 ## Retired patches
 

@@ -138,6 +138,9 @@ where
     E: TElement,
     F: FnMut(u32),
 {
+    // VIPER-PATCH(bloom-hash-mix): each hash goes in as the filter key,
+    // mixed as the selectors' ancestor hashes are.
+    let mut f = |hash: u32| f(selectors::bloom::mix_bloom_hash(hash));
     f(element.local_name().get_hash32());
     f(element.namespace().get_hash32());
 
@@ -431,5 +434,80 @@ impl<Static: string_cache::StaticAtomSet> AtomExt for string_cache::Atom<Static>
     fn get_hash32(&self) -> u32 {
         let hash64 = self.get_hash();
         (hash64 >> 32) as u32 ^ (hash64 as u32)
+    }
+}
+
+// VIPER-PATCH(bloom-hash-mix): short-named ancestors fast-reject as long-named
+// ones do.
+#[cfg(test)]
+mod bloom_hash_mix_tests {
+    use super::AtomExt;
+    use crate::selector_parser::SelectorParser;
+    use crate::stylesheets::UrlExtraData;
+    use crate::Atom;
+    use selectors::bloom::{mix_bloom_hash, BloomFilter, BLOOM_HASH_MASK};
+    use selectors::context::QuirksMode;
+    use selectors::matching::selector_may_match;
+    use selectors::parser::AncestorHashes;
+
+    fn hashes(selector: &str) -> AncestorHashes {
+        let url = UrlExtraData::from(::url::Url::parse("about:blank").unwrap());
+        let list = SelectorParser::parse_author_origin_no_namespace(selector, &url).unwrap();
+        AncestorHashes::new(&list.slice()[0], QuirksMode::NoQuirks)
+    }
+
+    /// A filter holding `names` as `each_relevant_element_hash` pushes them.
+    fn filter(names: &[String]) -> BloomFilter {
+        let mut filter = BloomFilter::new();
+        for name in names {
+            filter.insert_hash(mix_bloom_hash(Atom::from(name.as_str()).get_hash32()));
+        }
+        filter
+    }
+
+    /// How many of `absent`'s `.<name> .x` selectors `filter` fails to reject.
+    fn passed(filter: &BloomFilter, absent: &[String]) -> usize {
+        absent
+            .iter()
+            .filter(|name| selector_may_match(&hashes(&format!(".{name} .x")), filter))
+            .count()
+    }
+
+    #[test]
+    fn selector_and_element_ends_take_the_same_keys() {
+        let h = hashes(".k1 .ab > p .x");
+        let mut got: Vec<u32> = h
+            .packed_hashes
+            .iter()
+            .map(|p| p & BLOOM_HASH_MASK)
+            .collect();
+        got.push(h.fourth_hash());
+        got.retain(|h| *h != 0);
+        got.sort();
+        let mut want: Vec<u32> = ["k1", "ab", "p"]
+            .iter()
+            .map(|n| mix_bloom_hash(Atom::from(*n).get_hash32()) & BLOOM_HASH_MASK)
+            .collect();
+        want.sort();
+        assert_eq!(got, want);
+    }
+
+    #[test]
+    fn short_named_ancestors_reject_like_long_ones() {
+        // Ancestors `k0`..`k29` (inline atoms of one first character); the
+        // selectors' `.k30`..`.k999` are on no ancestor.
+        let short: Vec<String> = (0..30).map(|i| format!("k{i}")).collect();
+        let short_absent: Vec<String> = (30..1000).map(|i| format!("k{i}")).collect();
+        let long: Vec<String> = (0..30).map(|i| format!("long-class-name-{i}")).collect();
+        let long_absent: Vec<String> = (30..1000).map(|i| format!("long-class-name-{i}")).collect();
+        let short_passed = passed(&filter(&short), &short_absent);
+        let long_passed = passed(&filter(&long), &long_absent);
+        assert!(
+            short_passed <= 5,
+            "{short_passed} of 970 short names passed"
+        );
+        assert!(long_passed <= 5, "{long_passed} of 970 long names passed");
+        // And the ancestors themselves are never rejected.
+        assert_eq!(passed(&filter(&short), &short), short.len());
     }
 }
