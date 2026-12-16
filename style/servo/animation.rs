@@ -2156,6 +2156,9 @@ pub fn maybe_start_animations<E>(
     E: TElement,
 {
     let style = new_style.get_ui();
+    // VIPER-PATCH(keyframes-tree-scope): the names resolve from the tree of
+    // the declaration that set them, read once for all of them.
+    let scope = crate::stylist::animation_name_level(new_style, &context.guards);
     // VIPER-PATCH(animation-names-continue): labelled, so that a name that
     // matches a running animation goes on to the next name.
     'names: for (i, name) in style.animation_name_iter().enumerate() {
@@ -2168,7 +2171,9 @@ pub fn maybe_start_animations<E>(
         // VIPER-PATCH(animation-zero-duration): a 0s animation runs too.
         let duration = style.animation_duration_mod(i).seconds() as f64;
 
-        let Some(keyframe_animation) = context.stylist.lookup_keyframes(name, element) else {
+        // VIPER-PATCH(keyframes-tree-scope)
+        let Some(keyframe_animation) = context.stylist.lookup_keyframes_in(name, scope, element)
+        else {
             continue;
         };
 

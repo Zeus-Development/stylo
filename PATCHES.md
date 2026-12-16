@@ -221,6 +221,8 @@ apart from the packaging files.
 | `animation-sample-values` | `stylo`: `sample_values.rs` (new), `traversal.rs`, `keep_old_style.rs`, `lib.rs` | Performance: an animation sample that moved only the time cascaded the whole element again with its animation levels replaced (`animation-sample-replacements`), substituting and parsing again every `var()` of its rules: about 35 µs per sampled element, half of a measured page's style traversal (Viper #5810, 56 samples of 53 elements before `load`). When the hint holds the animation replacements alone, the element has no eager pseudo-element or visited style, its last style read no unhinted input, neither rule node holds a transitions level, both animations levels declare the same longhands, all among `opacity`, `transform`, `translate`, `rotate` and `scale` (which no other longhand computes from), no important declaration declares one, and `opacity` is not zero before or after, the new style is the last one with the new rule node and the animations level's declarations applied by their longhands' cascade functions; every other element cascades as before. Builds with debug assertions, or the feature `keep-old-style-checked`, cascade each such style anyway and require the same rules and values | `viper-style cascade::document::sample_tests::a_time_only_sample_sets_the_values_without_a_cascade` | Candidate; draft to the owner first | Viper STYLE-TRAVERSAL-COST-1 | 233 / 0 |
 | `var-parse-memo` | `stylo`: `substitution_memo.rs` (new), `properties/mod.rs`, `driver.rs`, `lib.rs` | Performance: every element a `var()` declaration applies to substituted the value and parsed the resulting text again; on a measured page that parse was a quarter of the style traversal (Viper #5810). The parse of a substituted text is a pure function of the text, the longhand or the shorthand it came from, the declaration's URL data and the quirks mode (the `ParserContext`'s only varying inputs), so its outcome is remembered per thread, keyed by those, at most 4,096 entries, emptied at each traversal's start; a text with `attr()`-tainted ranges is parsed each time. Builds with debug assertions, or the feature `keep-old-style-checked`, parse a remembered text again and require the same outcome | `viper-style cascade::document::custom_reuse_tests::nested_var_chains_substitute_and_parse_as_from_scratch` | Candidate; draft to the owner first | Viper STYLE-TRAVERSAL-COST-1 | 158 / 0 |
 | `custom-map-reuse` | `stylo`: `properties/properties.mako.rs`, `matching.rs`, `custom_properties_map.rs` | Performance: a restyle that rebuilt an element's custom-property maps with the old values stored them in a new `Arc`, so the element's damage and every descendant's inherited compare walked the maps value by value (on a measured page about 1,900 entries for each of 803 elements per load; Viper #5810). `finish_restyle` now gives the new primary style the old style's inherited or non-inherited map wherever the two hold the same values in different `Arc`s, before the damage and the children read it; only equal maps are reused, a debug assertion checks it | `viper-style cascade::document::custom_reuse_tests::a_root_restyle_that_keeps_its_custom_properties_restyles_as_from_scratch` | Candidate; draft to the owner first | Viper STYLE-TRAVERSAL-COST-1 | 33 / 0 |
+| `keyframes-tree-scope` | `stylo`: `stylist.rs`, `servo/animation.rs` | Standard: CSS Scoping 1 resolves a tree-scoped name, such as an `animation-name`, from the tree of the declaration that names it, then each enclosing tree up to the document, and WPT asserts it (`css/css-shadow/keyframes-002`, `-005`, `css/css-animations/animation-name-in-nested-shadow`, `animation-name-in-shadow-part-outer-match`). Upstream's `lookup_keyframes` went by the element (bug 1458189): a shadow tree's element never reached the document's `@keyframes`, a host found its own shadow tree's, and a `::part()` target took its inner tree's. `animation_name_level` reads the cascade level of the rule node that declared `animation-name`, `lookup_keyframes_in` searches that level's tree (`CascadeLevel::get_shadow_root_for_scoped`), then each host's tree, then the document's author, user and user agent data, and servo's `maybe_start_animations` uses it; `lookup_keyframes_for` gives embedders the same lookup from a computed style. Chrome 158 searches the declaring tree only (Viper register row `style:keyframes-enclosing-scope-chrome-surface`) | `viper-style::keyframes_scope` (the test binary) | Candidate; draft to the owner first | Viper STYLE-SHADOW-KEYFRAMES-SCOPE-1 (#5911) | 85 / 0 |
+
 "Lines" counts added lines in the patched file, comments included, above
 and inside the test module. The `miri` proof is Viper's gate step `miri`, which runs
 `viper-style`'s API tests (selectors over Viper's DOM, through these thin
@@ -4005,6 +4007,52 @@ Problem, change, every spot, the Miri commands and the before/after results:
   from scratch.
 - **Commands.** `cargo test -p stylo --features servo --lib`.
 - **Upstream.** Generic, so a candidate; a draft goes to the Viper owner
+  first.
+
+## Patch `keyframes-tree-scope`
+
+- **Problem.** CSS Scoping 1 makes `@keyframes` names tree-scoped: a name
+  resolves in the tree of the declaration that names it, and, when that
+  tree has no such rule and is a shadow tree, in its host's tree, and so on
+  up to the document. WPT asserts it: `css/css-shadow/keyframes-002` (the
+  document's keyframes apply in a shadow tree), `-005` (a shadow tree's
+  never apply to its host from a document rule),
+  `css/css-animations/animation-name-in-nested-shadow` and
+  `animation-name-in-shadow-part-outer-match`. Upstream's
+  `Stylist::lookup_keyframes(name, element)` goes by the element
+  (`each_applicable_non_document_style_rule_data`; bug 1458189,
+  csswg-drafts#1995): a shadow tree's element never reaches the document,
+  a host searches its own shadow root first, and a `::part()` target its
+  inner tree first. Chrome 158 searches the declaring tree only, with no
+  enclosing fallback; Viper records that as the register row
+  `style:keyframes-enclosing-scope-chrome-surface` (owner #3196).
+- **Change.**
+  - `animation_name_level(style, guards)` (new, `stylist.rs`): the cascade
+    level of the first rule node, from the most important down, whose
+    declarations hold `animation-name` at the node's importance; the same
+    tree's author level when none does.
+  - `Stylist::lookup_keyframes_in(name, scope, element)` (new): for an
+    author level, the shadow root `CascadeLevel::get_shadow_root_for_scoped`
+    gives (the element's own tree, its shadow root for `:host`, a slot's
+    tree for `::slotted()`, an outer tree for `::part()`), then each host's
+    containing shadow root, then the document's author data; then the user's
+    and the user agent's, as before.
+  - `Stylist::lookup_keyframes_for(name, element, style, guards)` (new): the
+    same from a computed style, for an embedder's own lookups.
+  - Servo's `maybe_start_animations` reads the level once per element and
+    looks each name up with `lookup_keyframes_in`. `lookup_keyframes` is
+    unchanged.
+- **Spots.** `style/stylist.rs` (the three functions), `style/servo/animation.rs`
+  (`maybe_start_animations`).
+- **Fork tests.** None: the lookup needs a `TElement` with shadow trees, a
+  stylist and a style resolver, which the fork's tests do not build.
+- **Viper proof.** `viper-style`'s `keyframes_scope` test binary:
+  each case of Viper #5911's step 0 (a shadow sheet naming the document's
+  keyframes, `::part()`, `:host`, `::slotted()`, the same name in both trees,
+  no leak to the host, nested trees, inserted keyframes), and WPT's
+  `css/css-shadow` and `css/css-animations` pages.
+- **Commands.** `cargo test -p stylo --features servo --lib`.
+- **Upstream.** Standard, so a candidate; a draft goes to the Viper owner
   first.
 
 ## Retired patches
