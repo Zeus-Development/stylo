@@ -1881,6 +1881,63 @@ impl Stylist {
         self.lookup_element_dependent_at_rule(element, |data| data.animations.get(name))
     }
 
+    // VIPER-PATCH(keyframes-tree-scope): `lookup_keyframes` goes by the
+    // element (bug 1458189, csswg-drafts#1995): a shadow tree's element
+    // never reaches the document's `@keyframes`, a host finds its own shadow
+    // tree's, and a `::part()` target takes its inner tree's. CSS Scoping 1
+    // resolves a tree-scoped name from the tree of the declaration naming it,
+    // then each enclosing tree, as WPT's css-shadow/keyframes-00* and
+    // css-animations/animation-name-in-* assert; Gecko's position-try lookup
+    // walks the same way.
+    /// The `@keyframes` rule `name` names for `element` (or its
+    /// pseudo-element) whose `animation-name` comes from a declaration at
+    /// cascade level `scope`: the rule of the declaration's tree, else of
+    /// each enclosing tree up to the document's, else the user's or the user
+    /// agent's.
+    pub fn lookup_keyframes_in<'a, E>(
+        &'a self,
+        name: &Atom,
+        scope: CascadeLevel,
+        element: E,
+    ) -> Option<&'a KeyframesAnimation>
+    where
+        E: TElement + 'a,
+    {
+        use crate::dom::TShadowRoot;
+        if scope.origin() == CascadeOrigin::Author {
+            let mut shadow = scope.get_shadow_root_for_scoped(element);
+            while let Some(root) = shadow {
+                if let Some(found) = root.style_data().and_then(|data| data.animations.get(name)) {
+                    return Some(found);
+                }
+                shadow = root.host().containing_shadow();
+            }
+        }
+        let data = &self.cascade_data;
+        data.author
+            .animations
+            .get(name)
+            .or_else(|| data.user.animations.get(name))
+            .or_else(|| data.user_agent.cascade_data.animations.get(name))
+    }
+
+    // VIPER-PATCH(keyframes-tree-scope)
+    /// The `@keyframes` rule `name` names for `element` (or its
+    /// pseudo-element) with the computed `style`, from the tree of the
+    /// declaration that set its `animation-name` ([`Self::lookup_keyframes_in`]).
+    pub fn lookup_keyframes_for<'a, E>(
+        &'a self,
+        name: &Atom,
+        element: E,
+        style: &ComputedValues,
+        guards: &StylesheetGuards,
+    ) -> Option<&'a KeyframesAnimation>
+    where
+        E: TElement + 'a,
+    {
+        self.lookup_keyframes_in(name, animation_name_level(style, guards), element)
+    }
+
     /// Returns the last @view-transition rule
     /// <https://drafts.csswg.org/css-view-transitions-2/#resolve-view-transition-rule>
     #[inline]
@@ -2517,6 +2574,28 @@ impl ExtraStyleData {
         self.position_try_rules.clear();
         self.pages.clear();
     }
+}
+
+// VIPER-PATCH(keyframes-tree-scope)
+/// The cascade level of the declaration that set `style`'s
+/// `animation-name`: its rule nodes from the most important down, the first
+/// whose declarations hold the longhand at the node's importance. The same
+/// tree's author level when none does (the initial value, or an inherited
+/// one).
+pub fn animation_name_level(style: &ComputedValues, guards: &StylesheetGuards) -> CascadeLevel {
+    use crate::properties::{LonghandId, PropertyDeclarationId};
+    let id = PropertyDeclarationId::Longhand(LonghandId::AnimationName);
+    let rules = style.rules.as_ref().into_iter();
+    rules
+        .flat_map(|rules| rules.self_and_ancestors())
+        .filter_map(|node| {
+            let level = node.cascade_level();
+            let block = node.style_source()?.read(level.guard(guards));
+            let (_, importance) = block.get(id)?;
+            (importance == level.importance()).then_some(level)
+        })
+        .next()
+        .unwrap_or_else(CascadeLevel::same_tree_author_normal)
 }
 
 // Don't let a prefixed keyframes animation override
