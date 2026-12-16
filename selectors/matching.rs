@@ -294,7 +294,21 @@ where
     // Use the bloom filter to fast-reject.
     if let Some(hashes) = hashes {
         if let Some(filter) = context.bloom_filter {
+            crate::m5966::add(&crate::m5966::CALLS, 1);
             if !selector_may_match(hashes, filter) {
+                crate::m5966::add(&crate::m5966::REJECTS, 1);
+                // SCRATCH #5966 census: a reject only the attribute names
+                // make must be a selector that does not match.
+                if crate::m5966::on() {
+                    let old = AncestorHashes::without_attributes(selector, context.quirks_mode());
+                    if selector_may_match(&old, filter) {
+                        crate::m5966::add(&crate::m5966::EXTRA, 1);
+                        let full = matches_selector_kleene(selector, offset, None, element, context);
+                        if full != KleeneValue::False {
+                            crate::m5966::add(&crate::m5966::WRONG, 1);
+                        }
+                    }
+                }
                 return KleeneValue::False;
             }
         }

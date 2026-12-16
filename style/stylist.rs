@@ -5083,6 +5083,21 @@ impl Rule {
             .bloom_filter
             .is_some_and(|f| !selector_may_match(&self.hashes, f))
         {
+            // SCRATCH #5966 census: a reject only the attribute names make
+            // must be a selector that does not match.
+            if ::selectors::m5966::on() {
+                let filter = context.bloom_filter;
+                let old = AncestorHashes::without_attributes(&self.selector, context.quirks_mode());
+                if filter.is_some_and(|f| selector_may_match(&old, f)) {
+                    ::selectors::m5966::add(&::selectors::m5966::S_EXTRA, 1);
+                    context.bloom_filter = None;
+                    let full = self.matches_selector(element, context);
+                    context.bloom_filter = filter;
+                    if full {
+                        ::selectors::m5966::add(&::selectors::m5966::S_WRONG, 1);
+                    }
+                }
+            }
             return false;
         }
         let mut iter = self.selector.iter();

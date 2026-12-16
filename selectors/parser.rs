@@ -905,6 +905,35 @@ fn collect_ancestor_hashes<Impl: SelectorImpl>(
 
 impl AncestorHashes {
     pub fn new<Impl: SelectorImpl>(selector: &Selector<Impl>, quirks_mode: QuirksMode) -> Self {
+        // SCRATCH #5966 census: the kept hashes without attribute names must
+        // be a prefix of the kept hashes with them.
+        if crate::m5966::on() {
+            let (old, old_len) = Self::collect(selector, quirks_mode, false);
+            let (new, new_len) = Self::collect(selector, quirks_mode, true);
+            crate::m5966::add(&crate::m5966::SELECTORS, 1);
+            if new_len != old_len {
+                crate::m5966::add(&crate::m5966::CHANGED, 1);
+            }
+            if new_len < old_len || new[..old_len] != old[..old_len] {
+                crate::m5966::add(&crate::m5966::LOST, 1);
+            }
+        }
+        Self::pack(Self::collect(selector, quirks_mode, true))
+    }
+
+    /// SCRATCH #5966 census: the hashes kept without attribute names.
+    pub fn without_attributes<Impl: SelectorImpl>(
+        selector: &Selector<Impl>,
+        quirks_mode: QuirksMode,
+    ) -> Self {
+        Self::pack(Self::collect(selector, quirks_mode, false))
+    }
+
+    fn collect<Impl: SelectorImpl>(
+        selector: &Selector<Impl>,
+        quirks_mode: QuirksMode,
+        attributes: bool,
+    ) -> ([u32; 4], usize) {
         // Compute ancestor hashes for the bloom filter.
         let mut hashes = [0u32; 4];
         let mut len = 0;
@@ -917,7 +946,8 @@ impl AncestorHashes {
             &mut hashes,
             &mut len,
             HashPass::NoAttributes,
-        ) {
+        ) && attributes
+        {
             collect_ancestor_hashes(
                 selector.iter(),
                 quirks_mode,
@@ -927,7 +957,10 @@ impl AncestorHashes {
             );
         }
         debug_assert!(len <= 4);
+        (hashes, len)
+    }
 
+    fn pack((mut hashes, len): ([u32; 4], usize)) -> Self {
         // Now, pack the fourth hash (if it exists) into the upper byte of each of
         // the other three hashes.
         if len == 4 {
