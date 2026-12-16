@@ -94,6 +94,9 @@ pub mod keep_old_style;
 #[allow(missing_docs)] // TODO.
 pub mod logical_geometry;
 pub mod matching;
+// VIPER-PATCH(animation-sample-values): a time-only sample without a cascade.
+#[cfg(feature = "servo")]
+pub mod sample_values;
 pub mod media_queries;
 pub mod parallel;
 pub mod parser;
@@ -105,9 +108,6 @@ pub mod queries;
 pub mod rule_cache;
 pub mod rule_collector;
 pub mod rule_tree;
-// VIPER-PATCH(animation-sample-values): a time-only sample without a cascade.
-#[cfg(feature = "servo")]
-pub mod sample_values;
 pub mod scoped_tls;
 pub mod selector_map;
 pub mod selector_parser;
@@ -120,8 +120,6 @@ pub mod style_resolver;
 pub mod stylesheet_set;
 pub mod stylesheets;
 pub mod stylist;
-// VIPER-PATCH(var-parse-memo): a substituted text's parse, remembered.
-pub mod substitution_memo;
 pub mod thread_state;
 pub mod traversal;
 pub mod traversal_flags;
