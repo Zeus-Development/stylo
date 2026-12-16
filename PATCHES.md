@@ -221,6 +221,7 @@ apart from the packaging files.
 | `animation-sample-values` | `stylo`: `sample_values.rs` (new), `traversal.rs`, `keep_old_style.rs`, `lib.rs` | Performance: an animation sample that moved only the time cascaded the whole element again with its animation levels replaced (`animation-sample-replacements`), substituting and parsing again every `var()` of its rules: about 35 µs per sampled element, half of a measured page's style traversal (Viper #5810, 56 samples of 53 elements before `load`). When the hint holds the animation replacements alone, the element has no eager pseudo-element or visited style, its last style read no unhinted input, neither rule node holds a transitions level, both animations levels declare the same longhands, all among `opacity`, `transform`, `translate`, `rotate` and `scale` (which no other longhand computes from), no important declaration declares one, and `opacity` is not zero before or after, the new style is the last one with the new rule node and the animations level's declarations applied by their longhands' cascade functions; every other element cascades as before. Builds with debug assertions, or the feature `keep-old-style-checked`, cascade each such style anyway and require the same rules and values | `viper-style cascade::document::sample_tests::a_time_only_sample_sets_the_values_without_a_cascade` | Candidate; draft to the owner first | Viper STYLE-TRAVERSAL-COST-1 | 233 / 0 |
 | `var-parse-memo` | `stylo`: `substitution_memo.rs` (new), `properties/mod.rs`, `driver.rs`, `lib.rs` | Performance: every element a `var()` declaration applies to substituted the value and parsed the resulting text again; on a measured page that parse was a quarter of the style traversal (Viper #5810). The parse of a substituted text is a pure function of the text, the longhand or the shorthand it came from, the declaration's URL data and the quirks mode (the `ParserContext`'s only varying inputs), so its outcome is remembered per thread, keyed by those, at most 4,096 entries, emptied at each traversal's start; a text with `attr()`-tainted ranges is parsed each time. Builds with debug assertions, or the feature `keep-old-style-checked`, parse a remembered text again and require the same outcome | `viper-style cascade::document::custom_reuse_tests::nested_var_chains_substitute_and_parse_as_from_scratch` | Candidate; draft to the owner first | Viper STYLE-TRAVERSAL-COST-1 | 158 / 0 |
 | `custom-map-reuse` | `stylo`: `properties/properties.mako.rs`, `matching.rs`, `custom_properties_map.rs` | Performance: a restyle that rebuilt an element's custom-property maps with the old values stored them in a new `Arc`, so the element's damage and every descendant's inherited compare walked the maps value by value (on a measured page about 1,900 entries for each of 803 elements per load; Viper #5810). `finish_restyle` now gives the new primary style the old style's inherited or non-inherited map wherever the two hold the same values in different `Arc`s, before the damage and the children read it; only equal maps are reused, a debug assertion checks it | `viper-style cascade::document::custom_reuse_tests::a_root_restyle_that_keeps_its_custom_properties_restyles_as_from_scratch` | Candidate; draft to the owner first | Viper STYLE-TRAVERSAL-COST-1 | 33 / 0 |
+| `servo-counter-style` | `stylo`: `stylesheets/rule_parser.rs`, `counter_style/mod.rs` (its test) | Standard: CSS Counter Styles 3's `@counter-style` rule (section 3) parsed in upstream's other build only (`"counter-style" if cfg!(feature = "gecko")`), so servo builds dropped every rule and an author counter style name fell back to `decimal`; it parses in servo builds. The descriptors, `CssRule::CounterStyle`, the stylist's layer-ordered `ExtraStyleData::counter_styles` and the sheet invalidation were already in both builds | `viper-style::cascade counter_style_rules::servo_counter_style_defines_counter_styles` | Candidate; draft to the owner first | Viper COUNTER-STYLE-RULES-1 (#6064) | 1 / 58 |
 "Lines" counts added lines in the patched file, comments included, above
 and inside the test module. The `miri` proof is Viper's gate step `miri`, which runs
 `viper-style`'s API tests (selectors over Viper's DOM, through these thin
@@ -4005,6 +4006,34 @@ Problem, change, every spot, the Miri commands and the before/after results:
   from scratch.
 - **Commands.** `cargo test -p stylo --features servo --lib`.
 - **Upstream.** Generic, so a candidate; a draft goes to the Viper owner
+  first.
+
+## Patch `servo-counter-style`
+
+- **Problem.** CSS Counter Styles 3's `@counter-style` rule (section 3)
+  parsed in upstream's other build only (`"counter-style" if
+  cfg!(feature = "gecko")`), so a servo build dropped every rule: an
+  embedder found no author counter style, and every name a list or a
+  `counter()` gave that is not predefined fell back to `decimal`.
+- **Change.** `@counter-style` parses in servo builds. Everything after
+  the at-rule's name was already built in both: the prelude and body
+  parsers (`parse_counter_style_name_definition`, `parse_counter_style_body`
+  and the generated descriptors), `CssRule::CounterStyle`, the stylist's
+  `ExtraStyleData::counter_styles` (a `LayerOrderedMap`, whose `get` gives
+  the cascade's winner: the last rule of a name in the highest-priority
+  layer) and the sheet invalidation, which marks the whole document
+  invalid for a counter style rule. The embedder resolves the rules and
+  formats counters itself.
+- **Spots.** `style/stylesheets/rule_parser.rs` (the at-rule name),
+  `style/counter_style/mod.rs` (the test module).
+- **Fork tests.** `servo_counter_style_parses_rules` (a cyclic rule with its
+  symbols, an `extends` rule, and two rules refused: the reserved name
+  `decimal` and a `numeric` system with one symbol).
+- **Viper proof.** `counter_style_rules::servo_counter_style_defines_counter_styles`:
+  an author rule defines the counter style a list marker and a `counter()`
+  use, and a layered rule loses to an unlayered one.
+- **Commands.** `cargo test -p stylo --features servo --lib`.
+- **Upstream.** Standard, so a candidate; a draft goes to the Viper owner
   first.
 
 ## Retired patches

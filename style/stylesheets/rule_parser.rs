@@ -279,7 +279,11 @@ impl AtRuleType {
             "font-face" => Self::FontFace,
             "font-feature-values" => Self::FontFeatureValues,
             "font-palette-values" if crate::pref!("layout.css.font-palette.enabled", gecko = true) => Self::FontPaletteValues,
-            "counter-style" if cfg!(feature = "gecko") => Self::CounterStyle,
+            // VIPER-PATCH(servo-counter-style): servo builds parse
+            // `@counter-style` too (CSS Counter Styles 3 section 3); upstream
+            // parses it in Gecko builds only, so servo builds dropped the rule
+            // and every author counter style name fell back to `decimal`.
+            "counter-style" => Self::CounterStyle,
             "media" => Self::Media,
             "custom-media" if crate::pref!("layout.css.custom-media.enabled") => Self::CustomMedia,
             // VIPER-PATCH(servo-container-queries): servo builds parse

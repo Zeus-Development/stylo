@@ -752,3 +752,62 @@ impl Parse for SpeakAs {
         result.or_else(|_| Ok(SpeakAs::Other(parse_counter_style_name(input)?)))
     }
 }
+
+// VIPER-PATCH(servo-counter-style): the rule parses in servo builds.
+#[cfg(test)]
+mod servo_counter_style_tests {
+    use crate::context::QuirksMode;
+    use crate::shared_lock::SharedRwLock;
+    use crate::stylesheets::{AllowImportRules, CssRule, Origin};
+    use crate::stylesheets::{StylesheetContents, UrlExtraData};
+    use style_traits::ToCss;
+
+    /// Each top-level `@counter-style` rule: its name, resolved system and
+    /// symbol count.
+    fn rules(css: &str) -> Vec<(String, String, usize)> {
+        let lock = SharedRwLock::new();
+        let url = UrlExtraData::from(::url::Url::parse("about:blank").unwrap());
+        let contents = StylesheetContents::from_str(
+            css,
+            url,
+            Origin::Author,
+            &lock,
+            None,
+            None,
+            QuirksMode::NoQuirks,
+            AllowImportRules::Yes,
+            None,
+        );
+        let guard = lock.read();
+        let rules = &contents.rules.read_with(&guard).0;
+        rules
+            .iter()
+            .filter_map(|rule| match rule {
+                CssRule::CounterStyle(rule) => Some(rule.read_with(&guard)),
+                _ => None,
+            })
+            .map(|rule| {
+                let symbols = rule.descriptors().symbols.as_ref().map_or(0, |s| s.0.len());
+                let system = rule.resolved_system().to_css_string();
+                (rule.name().0.to_string(), system, symbols)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn servo_counter_style_parses_rules() {
+        let parsed = rules(
+            "@counter-style thumbs { system: cyclic; symbols: '+' '-'; suffix: ' '; } \
+             @counter-style big { system: extends upper-roman; } \
+             @counter-style decimal { system: cyclic; symbols: x; } \
+             @counter-style broken { system: numeric; symbols: '0'; }",
+        );
+        assert_eq!(
+            parsed,
+            [
+                ("thumbs".to_owned(), "cyclic".to_owned(), 2),
+                ("big".to_owned(), "extends upper-roman".to_owned(), 0),
+            ]
+        );
+    }
+}
