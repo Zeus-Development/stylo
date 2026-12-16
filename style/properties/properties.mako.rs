@@ -1700,36 +1700,6 @@ impl ComputedValues {
         &self.custom_properties
     }
 
-    // VIPER-PATCH(custom-map-reuse): an equal custom-property map keeps the
-    // old style's `Arc`, so every later compare of the two (this element's
-    // damage, each child's inherited map) is a pointer compare.
-    /// This style with `old`'s inherited and non-inherited custom-property
-    /// maps in place of its own where they hold the same values in another
-    /// `Arc`; `None` when neither does.
-    #[cfg(feature = "servo")]
-    pub fn reuse_equal_custom_properties(&self, old: &Self) -> Option<Arc<Self>> {
-        let (new_maps, old_maps) = (&self.custom_properties, &old.custom_properties);
-        let inherited = !new_maps.inherited.ptr_eq(&old_maps.inherited)
-            && new_maps.inherited == old_maps.inherited;
-        let non_inherited = !new_maps.non_inherited.ptr_eq(&old_maps.non_inherited)
-            && new_maps.non_inherited == old_maps.non_inherited;
-        if !inherited && !non_inherited {
-            return None;
-        }
-        let mut values = self.clone();
-        if inherited {
-            values.inner.custom_properties.inherited = old_maps.inherited.clone();
-        }
-        if non_inherited {
-            values.inner.custom_properties.non_inherited = old_maps.non_inherited.clone();
-        }
-        debug_assert!(
-            values.custom_properties.inherited == self.custom_properties.inherited
-                && values.custom_properties.non_inherited == self.custom_properties.non_inherited
-        );
-        Some(Arc::new(values))
-    }
-
 % for prop in data.longhands:
 % if not prop.logical:
     /// Gets the computed value of a given property.

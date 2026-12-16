@@ -163,15 +163,6 @@ fn animated_longhands(rules: &StrongRuleNode, guards: &StylesheetGuards) -> Opti
 fn sampled_ids(block: &PropertyDeclarationBlock) -> Option<LonghandIdSet> {
     let mut set = LonghandIdSet::new();
     for declaration in block.declarations() {
-        // The animations level holds computed values only; a declaration with
-        // `var()` or a CSS-wide keyword would need the cascade's substitution
-        // or keyword handling first, so it cascades.
-        if matches!(
-            declaration,
-            PropertyDeclaration::WithVariables(..) | PropertyDeclaration::CSSWideKeyword(..)
-        ) {
-            return None;
-        }
         match declaration.id() {
             PropertyDeclarationId::Longhand(id) if SAMPLED.contains(&id) => set.insert(id),
             _ => return None,
