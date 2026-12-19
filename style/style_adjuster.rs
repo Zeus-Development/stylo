@@ -11,10 +11,12 @@ use crate::logical_geometry::PhysicalSide;
 use crate::properties::longhands::display::computed_value::T as Display;
 use crate::properties::longhands::float::computed_value::T as Float;
 use crate::properties::longhands::position::computed_value::T as Position;
+// VIPER-PATCH(servo-contain-intrinsic-size-auto): `ContentVisibility` in
+// every build, for `adjust_for_contain_intrinsic_size`.
+use crate::properties::longhands::content_visibility::computed_value::T as ContentVisibility;
 #[cfg(feature = "gecko")]
 use crate::properties::longhands::{
     contain::computed_value::T as Contain, container_type::computed_value::T as ContainerType,
-    content_visibility::computed_value::T as ContentVisibility,
 };
 #[cfg(feature = "gecko")]
 use crate::properties::LonghandId;
@@ -512,7 +514,9 @@ impl<'a, 'b: 'a> StyleAdjuster<'a, 'b> {
     /// an auto value
     ///
     /// <https://github.com/w3c/csswg-drafts/issues/8407>
-    #[cfg(feature = "gecko")]
+    ///
+    /// VIPER-PATCH(servo-contain-intrinsic-size-auto): in servo builds too,
+    /// with the same body.
     fn adjust_for_contain_intrinsic_size(&mut self) {
         let content_visibility = self.style.get_box().clone_content_visibility();
         if content_visibility != ContentVisibility::Auto {
@@ -1220,10 +1224,9 @@ impl<'a, 'b: 'a> StyleAdjuster<'a, 'b> {
         self.adjust_for_position();
         self.adjust_for_overflow();
         #[cfg(feature = "gecko")]
-        {
-            self.adjust_for_contain();
-            self.adjust_for_contain_intrinsic_size();
-        }
+        self.adjust_for_contain();
+        // VIPER-PATCH(servo-contain-intrinsic-size-auto): in every build.
+        self.adjust_for_contain_intrinsic_size();
         // VIPER-PATCH(servo-justify-items-legacy): in every build.
         self.adjust_for_justify_items();
         self.adjust_for_table_text_align();
@@ -1240,5 +1243,58 @@ impl<'a, 'b: 'a> StyleAdjuster<'a, 'b> {
             self.adjust_for_try_tactic(try_tactic);
         }
         self.set_bits();
+    }
+}
+
+// VIPER-PATCH(servo-contain-intrinsic-size-auto): the patch's fork test.
+#[cfg(all(test, feature = "servo"))]
+mod servo_contain_intrinsic_size_auto_tests {
+    use super::{ContentVisibility, StyleAdjuster};
+    use crate::properties::StyleBuilder;
+    use crate::servo::media_features::device_media_features_tests::device;
+    use crate::servo::media_features::DeviceMediaFeatures;
+    use crate::values::computed::{ContainIntrinsicSize, NonNegativeLength};
+
+    fn adjusted(
+        visibility: ContentVisibility,
+        width: ContainIntrinsicSize,
+        height: ContainIntrinsicSize,
+    ) -> (ContainIntrinsicSize, ContainIntrinsicSize) {
+        let device = device(DeviceMediaFeatures::default());
+        let mut builder = StyleBuilder::for_inheritance(&device, None, None, None);
+        builder.mutate_box().set_content_visibility(visibility);
+        let position = builder.mutate_position();
+        position.set_contain_intrinsic_width(width);
+        position.set_contain_intrinsic_height(height);
+        StyleAdjuster::new(&mut builder).adjust_for_contain_intrinsic_size();
+        let position = builder.get_position();
+        (
+            position.clone_contain_intrinsic_width(),
+            position.clone_contain_intrinsic_height(),
+        )
+    }
+
+    #[test]
+    fn content_visibility_auto_adds_auto_to_contain_intrinsic_size() {
+        use ContainIntrinsicSize as Size;
+        let px = NonNegativeLength::new(10.);
+        assert_eq!(
+            adjusted(ContentVisibility::Auto, Size::None, Size::Length(px)),
+            (Size::AutoNone, Size::AutoLength(px))
+        );
+        assert_eq!(
+            adjusted(
+                ContentVisibility::Auto,
+                Size::AutoLength(px),
+                Size::AutoNone
+            ),
+            (Size::AutoLength(px), Size::AutoNone)
+        );
+        for visibility in [ContentVisibility::Visible, ContentVisibility::Hidden] {
+            assert_eq!(
+                adjusted(visibility, Size::None, Size::Length(px)),
+                (Size::None, Size::Length(px))
+            );
+        }
     }
 }

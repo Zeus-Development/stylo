@@ -223,6 +223,7 @@ apart from the packaging files.
 | `bloom-hash-mix` | `selectors`: `bloom.rs` (`mix_bloom_hash`), `parser.rs`; `stylo`: `bloom.rs` (with its tests) | Performance: the ancestor filter's keys are a name's 32-bit precomputed hash, for an inline string_cache atom the two halves of its packed bytes folded together, so a short name's first key carried only its length and first character and the 24-bit mask dropped a three-byte name's last one: short absent names were rejected 90.2% to 100% of the time on the measured pages, long ones 100% (Viper #5977). Both ends now take `mix_bloom_hash`, `precomputed-hash-mix`'s `mix_hash` folded to 32 bits: the selectors' ancestor hashes (`collect_selector_hashes`, which the relative-selector filter shares) and the element hashes pushed in (`each_relevant_element_hash`, which `StyleBloom` and the relative-selector filter share) | `stylo` `bloom::bloom_hash_mix_tests`; Viper's `viper-style` `cascade` `fork_patches::hash_mix::short_named_ancestors_reject_absent_names_as_long_ones_do` | Report pending (owner, own words) | Viper STYLO-ATOM-HASH-MIX-1 | 19 / 75 |
 | `bloom-attr-hashes-last` | `selectors`: `parser.rs`, `relative_selector/filter.rs`; `stylo`: `servo/selector_parser.rs` | Performance: the style bloom filter holds every ancestor's attribute names but `class`, `id` and `style` (`each_relevant_element_hash`), yet the servo `SelectorImpl` collected no attribute name into a selector's ancestor hashes (`should_collect_attr_hash` defaulted to false; only the other build's impl overrides it), so a selector with an attribute in an ancestor compound never fast-rejected on it (Viper #5966: on a measured page 3,380 checks per load rejected 7.6% of the time, 100% with the names). The servo impl now collects them as the other build's does, and `AncestorHashes::new` collects in two passes, every other kind first and attribute names into the slots left, so no selector loses a type, id, class or namespace hash it kept (27 corpus selectors would have under the nearest-first order). The relative-selector filter keeps one pass | `selectors` `parser::tests::attribute_hashes_take_only_the_slots_the_other_kinds_leave`; Viper's `viper-style` `cascade` `bloom_attributes::ancestor_attribute_names_fast_reject_after_the_other_kinds` and the attribute-in-ancestor matching tests beside it | Candidate; draft to the owner first | Viper STYLE-BLOOM-ATTR-HASHES-1 | 71 / 60 |
 | `lazy-pseudo-rules-pub` | `stylo`: `stylist.rs` | Embedder access: `Stylist::lazy_pseudo_rules`, the matching half of `lazily_compute_pseudo_element_style` (whose cascade half, `compute_pseudo_element_style_with_inputs`, is public), is public, so an embedder can match a lazy pseudo-element's rules and take an equal sibling's style before it cascades (Viper #6233: a list's 2,000 equal `::marker` styles each cascaded in full and were then replaced by the previous sibling's, 78% of the measured page's style CPU). Visibility only: no code path changes | Viper's `viper-style` `cascade::pseudo::tests::shared_markers::equal_items_share_without_a_cascade` | Candidate; draft to the owner first | Viper MARKER-STYLE-SIBLING-REUSE-1 | 5 / 0 |
+| `servo-contain-intrinsic-size-auto` | `stylo`: `style_adjuster.rs` (with its test), `servo/media_features.rs` (the test device) | Standard: CSSWG issue 8407 resolved that `content-visibility: auto` makes `contain-intrinsic-size` gain `auto` at computed-value time, so a skipped box keeps its last remembered size; upstream's style adjuster does this (`adjust_for_contain_intrinsic_size`) for its other build only, so in servo builds `contain-intrinsic-size: 10px` under `content-visibility: auto` computed to `10px`, not `auto 10px` (WPT `css/css-sizing/contain-intrinsic-size/auto-013.html`; Viper #6254). It runs in every build, with the same body | `stylo` `style_adjuster::servo_contain_intrinsic_size_auto_tests`; Viper's `viper-style` `cascade` `fork_patches::cv_auto_intrinsic::content_visibility_auto_adds_auto_to_contain_intrinsic_size` | Report pending (owner, own words) | Viper STYLE-CV-AUTO-INTRINSIC-AUTO-1 | 9 / 55 |
 "Lines" counts added lines in the patched file, comments included, above
 and inside the test module. The `miri` proof is Viper's gate step `miri`, which runs
 `viper-style`'s API tests (selectors over Viper's DOM, through these thin
@@ -4072,6 +4073,36 @@ Problem, change, every spot, the Miri commands and the before/after results:
 - **Commands.** `cargo check -p stylo --features servo`.
 - **Upstream.** Generic, so a candidate; a draft goes to the Viper owner
   first.
+
+## Patch `servo-contain-intrinsic-size-auto`
+
+- **Problem.** CSSWG issue 8407 resolved (2023-02-22, at computed-value
+  time on 2023-07-12) that `content-visibility: auto` forces
+  `contain-intrinsic-size` to gain an `auto` value, so a box whose contents
+  are skipped off-screen keeps its last remembered size. Upstream's style
+  adjuster adds it (`adjust_for_contain_intrinsic_size`) for its other
+  build only, so in servo builds the computed value stayed as declared:
+  `none` and `10px` where WPT's
+  `css/css-sizing/contain-intrinsic-size/auto-013.html` expects
+  `auto none` and `auto 10px` (Viper #6254).
+- **Change.** The adjustment, and the `ContentVisibility` import it needs,
+  run in every build, with the same body: each of `contain-intrinsic-width`
+  and `-height` gains `auto` unless it has it. `adjust_for_contain` stays
+  in the other build only.
+- **Spots.** `style/style_adjuster.rs` (the import, the method, its call in
+  `adjust` and the test); `style/servo/media_features.rs` (the test device
+  of `device_media_features_tests` made visible to the crate's tests).
+- **Fork tests.** `servo_contain_intrinsic_size_auto_tests::content_visibility_auto_adds_auto_to_contain_intrinsic_size`:
+  under `auto`, `none` and `10px` gain `auto` and `auto 10px` and
+  `auto none` stay; under `visible` and `hidden` nothing changes.
+- **Viper proof.** `viper-style`'s
+  `cascade` `fork_patches::cv_auto_intrinsic::content_visibility_auto_adds_auto_to_contain_intrinsic_size`
+  (the computed longhands and shorthand, an element and a pseudo-element,
+  with `visible` and `hidden` unchanged).
+- **Commands.** `cargo test -p stylo --features servo --lib servo_contain_intrinsic_size_auto`.
+- **Upstream.** Standard, so a candidate; the Servo book's AI usage policy
+  forbids AI-written issues, pull requests and comments, so the owner
+  reports it in their own words.
 
 ## Retired patches
 

@@ -608,8 +608,9 @@ mod scripting_tests {
 // VIPER-PATCH(servo-device-media-features): each feature evaluates the
 // device's setting by Media Queries 5's rules, in a boolean context too.
 // VIPER-PATCH(servo-remaining-media-features): its device for their tests.
+// VIPER-PATCH(servo-contain-intrinsic-size-auto): and for the adjuster's.
 #[cfg(test)]
-pub(super) mod device_media_features_tests {
+pub(crate) mod device_media_features_tests {
     use super::*;
     use crate::context::QuirksMode;
     use crate::device::servo::FontMetricsProvider;
@@ -647,7 +648,7 @@ pub(super) mod device_media_features_tests {
         }
     }
 
-    pub(in crate::servo) fn device(features: DeviceMediaFeatures) -> Device {
+    pub(crate) fn device(features: DeviceMediaFeatures) -> Device {
         let mut device = Device::new(
             MediaType::screen(),
             QuirksMode::NoQuirks,
