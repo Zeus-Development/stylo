@@ -1599,7 +1599,11 @@ impl Stylist {
     ///
     /// See the documentation on lazy pseudo-elements in
     /// docs/components/style.md
-    fn lazy_pseudo_rules<E>(
+    // VIPER-PATCH(lazy-pseudo-rules-pub): public, so an embedder can match a
+    // lazy pseudo-element's rules and compare them with an equal sibling's
+    // before it cascades (`compute_pseudo_element_style_with_inputs` is public
+    // already); `lazily_compute_pseudo_element_style` is these two steps.
+    pub fn lazy_pseudo_rules<E>(
         &self,
         guards: &StylesheetGuards,
         element: E,

@@ -222,6 +222,7 @@ apart from the packaging files.
 | `precomputed-hash-mix` | `selectors`: `bloom.rs` (`mix_hash`); `stylo`: `selector_map.rs` (with its test) | Performance: `PrecomputedHasher` passed a precomputed hash through as it was, and a string_cache atom of seven bytes or less is stored inline, its precomputed hash being its packed bytes. Short names of one length and first character so shared hashbrown's bucket bits and its 7-bit tag in every precomputed-hash map (the selector map's id, class and local-name buckets, the invalidation maps, the stylesheet invalidation set, the custom-property maps): a map of n of them took O(n^2) to build and each lookup walked one probe chain (on a 24,000-rule sheet of `.c<k> .k<i>` rules, 461 probe groups per lookup and 97% of a 5.4 s restyle; Viper #5977). The hasher now applies `mix_hash`, a bijective 64-bit finalizer (MurmurHash3's `fmix64`), in `write_u64` and `write_u32` | `stylo` `selector_map::precomputed_hashes_of_short_names_spread`; Viper's `viper-style` `cascade` `fork_patches::hash_mix::short_names_spread_over_the_precomputed_hash_maps` and the print-media sheet fixture (an ignored release test) | Report pending (owner, own words); servo/stylo's `main` has the same hasher | Viper STYLO-ATOM-HASH-MIX-1 | 28 / 79 |
 | `bloom-hash-mix` | `selectors`: `bloom.rs` (`mix_bloom_hash`), `parser.rs`; `stylo`: `bloom.rs` (with its tests) | Performance: the ancestor filter's keys are a name's 32-bit precomputed hash, for an inline string_cache atom the two halves of its packed bytes folded together, so a short name's first key carried only its length and first character and the 24-bit mask dropped a three-byte name's last one: short absent names were rejected 90.2% to 100% of the time on the measured pages, long ones 100% (Viper #5977). Both ends now take `mix_bloom_hash`, `precomputed-hash-mix`'s `mix_hash` folded to 32 bits: the selectors' ancestor hashes (`collect_selector_hashes`, which the relative-selector filter shares) and the element hashes pushed in (`each_relevant_element_hash`, which `StyleBloom` and the relative-selector filter share) | `stylo` `bloom::bloom_hash_mix_tests`; Viper's `viper-style` `cascade` `fork_patches::hash_mix::short_named_ancestors_reject_absent_names_as_long_ones_do` | Report pending (owner, own words) | Viper STYLO-ATOM-HASH-MIX-1 | 19 / 75 |
 | `bloom-attr-hashes-last` | `selectors`: `parser.rs`, `relative_selector/filter.rs`; `stylo`: `servo/selector_parser.rs` | Performance: the style bloom filter holds every ancestor's attribute names but `class`, `id` and `style` (`each_relevant_element_hash`), yet the servo `SelectorImpl` collected no attribute name into a selector's ancestor hashes (`should_collect_attr_hash` defaulted to false; only the other build's impl overrides it), so a selector with an attribute in an ancestor compound never fast-rejected on it (Viper #5966: on a measured page 3,380 checks per load rejected 7.6% of the time, 100% with the names). The servo impl now collects them as the other build's does, and `AncestorHashes::new` collects in two passes, every other kind first and attribute names into the slots left, so no selector loses a type, id, class or namespace hash it kept (27 corpus selectors would have under the nearest-first order). The relative-selector filter keeps one pass | `selectors` `parser::tests::attribute_hashes_take_only_the_slots_the_other_kinds_leave`; Viper's `viper-style` `cascade` `bloom_attributes::ancestor_attribute_names_fast_reject_after_the_other_kinds` and the attribute-in-ancestor matching tests beside it | Candidate; draft to the owner first | Viper STYLE-BLOOM-ATTR-HASHES-1 | 71 / 60 |
+| `lazy-pseudo-rules-pub` | `stylo`: `stylist.rs` | Embedder access: `Stylist::lazy_pseudo_rules`, the matching half of `lazily_compute_pseudo_element_style` (whose cascade half, `compute_pseudo_element_style_with_inputs`, is public), is public, so an embedder can match a lazy pseudo-element's rules and take an equal sibling's style before it cascades (Viper #6233: a list's 2,000 equal `::marker` styles each cascaded in full and were then replaced by the previous sibling's, 78% of the measured page's style CPU). Visibility only: no code path changes | Viper's `viper-style` `cascade::pseudo::tests::shared_markers::equal_items_share_without_a_cascade` | Candidate; draft to the owner first | Viper MARKER-STYLE-SIBLING-REUSE-1 | 5 / 0 |
 "Lines" counts added lines in the patched file, comments included, above
 and inside the test module. The `miri` proof is Viper's gate step `miri`, which runs
 `viper-style`'s API tests (selectors over Viper's DOM, through these thin
@@ -4045,6 +4046,30 @@ Problem, change, every spot, the Miri commands and the before/after results:
   `[attr=v i]`, namespaced attributes, quirks mode, attribute changes equal
   to a restyle from scratch).
 - **Commands.** `cargo test -p selectors --lib`.
+- **Upstream.** Generic, so a candidate; a draft goes to the Viper owner
+  first.
+
+## Patch `lazy-pseudo-rules-pub`
+
+- **Problem.** An embedder that keeps lazy pseudo-element styles and shares
+  one between equal siblings can only tell two of them equal by their
+  matched rules, and `Stylist::lazy_pseudo_rules`, which matches them, was
+  private: the public `lazily_compute_pseudo_element_style` matches and
+  cascades in one call. So the comparison could only come after a full
+  cascade, whose style was then dropped (Viper #6233: on a page of 2,000
+  list items, 1,999 `::marker` cascades were dropped this way, 78% of its
+  style CPU).
+- **Change.** `lazy_pseudo_rules` is `pub`. Nothing else changes:
+  `lazily_compute_pseudo_element_style` is still `lazy_pseudo_rules` then
+  the public `compute_pseudo_element_style_with_inputs`, so an embedder
+  calling the two halves gets the same style.
+- **Spots.** `style/stylist.rs` (`lazy_pseudo_rules`).
+- **Fork tests.** None: visibility only, no code path changes.
+- **Viper proof.** `viper-style`'s
+  `cascade::pseudo::tests::shared_markers::equal_items_share_without_a_cascade`
+  (equal list items share one marker style and cascade it once), with the
+  marker tests beside it, each against a full cascade.
+- **Commands.** `cargo check -p stylo --features servo`.
 - **Upstream.** Generic, so a candidate; a draft goes to the Viper owner
   first.
 
