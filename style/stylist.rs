@@ -647,6 +647,11 @@ pub struct Stylist {
 
     /// The total number of times the stylist has been rebuilt.
     num_rebuilds: usize,
+
+    /// VIPER-PATCH(reset-struct-share): the share tables of this stylist's
+    /// styles' reset structs, when the embedder turned sharing on.
+    #[cfg_attr(feature = "servo", ignore_malloc_size_of = "the embedder reads its stats")]
+    reset_struct_share: Option<crate::reset_struct_share::ResetStructShare>,
 }
 
 /// What cascade levels to include when styling elements.
@@ -871,7 +876,23 @@ impl Stylist {
             initial_values_for_custom_properties: Default::default(),
             initial_values_for_custom_properties_flags: Default::default(),
             num_rebuilds: 0,
+            // VIPER-PATCH(reset-struct-share): off unless the embedder asks.
+            reset_struct_share: None,
         }
+    }
+
+    /// VIPER-PATCH(reset-struct-share): turns sharing equal reset structs
+    /// across this stylist's styles on or off. Off drops the tables; the
+    /// styles keep the structs they hold.
+    pub fn set_reset_struct_share(&mut self, on: bool) {
+        self.reset_struct_share = on.then(Default::default);
+    }
+
+    /// VIPER-PATCH(reset-struct-share): the share tables, when sharing is on.
+    /// The embedder prunes them after each traversal.
+    #[inline]
+    pub fn reset_struct_share(&self) -> Option<&crate::reset_struct_share::ResetStructShare> {
+        self.reset_struct_share.as_ref()
     }
 
     /// Returns the document cascade data.

@@ -1079,6 +1079,30 @@ class PropertiesData(object):
     def active_style_structs(self):
         return [s for s in self.style_structs if s.longhands]
 
+    # VIPER-PATCH(reset-struct-share): the reset structs whose equal values
+    # styles share: those whose copies held 32 KiB or more beyond their
+    # distinct values on a heavy page (Viper #5940's census). Column,
+    # Counters, Effects, Page and Table held less, so they stay unshared.
+    SHARED_RESET_STRUCTS = [
+        "Position",
+        "Box",
+        "Border",
+        "Padding",
+        "Margin",
+        "Outline",
+        "Background",
+        "SVG",
+        "Text",
+        "UI",
+    ]
+
+    def shared_reset_structs(self):
+        return [
+            s
+            for s in self.active_style_structs()
+            if not s.inherited and s.name in self.SHARED_RESET_STRUCTS
+        ]
+
     def add_prefixed_aliases(self, property):
         for prefix, pref in property.extra_prefixes:
             property.aliases.append(("-%s-%s" % (prefix, property.name), pref))

@@ -821,6 +821,54 @@ pub enum LonghandId {
     % endfor
 }
 
+// VIPER-PATCH(reset-struct-share): the shared reset struct each longhand
+// sets, by its index among the shared ones (`reset_struct_share`).
+<% shared_names = [s.name for s in data.shared_reset_structs()] %>
+/// How many reset structs styles share by value (`reset_struct_share`).
+pub const SHARED_RESET_STRUCTS: usize = ${len(shared_names)};
+
+impl LonghandId {
+    /// The index of the shared reset struct this longhand sets, if any.
+    #[inline]
+    pub fn shared_reset_struct(self) -> Option<usize> {
+        const STRUCTS: [u8; ${len(data.longhands)}] = [
+        % for property in data.longhands:
+            ${shared_names.index(property.style_struct.name) if property.style_struct.name in shared_names else 255},
+        % endfor
+        ];
+        match STRUCTS[self as usize] {
+            u8::MAX => None,
+            index => Some(usize::from(index)),
+        }
+    }
+}
+
+/// VIPER-PATCH(reset-struct-share): one share table per shared reset struct.
+#[derive(Default)]
+pub struct ResetStructTables {
+    % for style_struct in data.shared_reset_structs():
+    ${style_struct.ident}: crate::reset_struct_share::ShareTable<style_structs::${style_struct.name}>,
+    % endfor
+}
+
+impl ResetStructTables {
+    /// Drops the values only the tables still hold.
+    pub(crate) fn prune(&mut self) {
+        % for style_struct in data.shared_reset_structs():
+        self.${style_struct.ident}.prune();
+        % endfor
+    }
+
+    /// The tables' sizes, all structs together.
+    pub(crate) fn stats(&self) -> crate::reset_struct_share::ShareStats {
+        let mut all = crate::reset_struct_share::ShareStats::default();
+        % for style_struct in data.shared_reset_structs():
+        all += self.${style_struct.ident}.stats();
+        % endfor
+        all
+    }
+}
+
 enum LogicalMappingKind {
     Side(LogicalSide),
     Corner(LogicalCorner),
@@ -2010,6 +2058,33 @@ impl ops::DerefMut for ComputedValues {
     }
 }
 
+// VIPER-PATCH(reset-struct-share): the share step, one arm per shared struct.
+#[cfg(feature = "servo")]
+impl ComputedValuesInner {
+    /// Swaps each shared reset struct these values own (bit `i` of `owned`
+    /// for shared struct `i`) for an equal `Arc`: the default's, the
+    /// parent's, or one the tables hold under the struct's declaration key.
+    pub(crate) fn share_reset_structs(
+        &mut self,
+        tables: &mut ResetStructTables,
+        owned: u32,
+        keys: &crate::reset_struct_share::ResetStructKeys,
+        default: &ComputedValuesInner,
+        parent: &ComputedValuesInner,
+    ) {
+        % for i, style_struct in enumerate(data.shared_reset_structs()):
+        if owned & (1 << ${i}) != 0 {
+            tables.${style_struct.ident}.share(
+                &mut self.${style_struct.ident},
+                &default.${style_struct.ident},
+                &parent.${style_struct.ident},
+                keys.get(${i}),
+            );
+        }
+        % endfor
+    }
+}
+
 #[cfg(feature = "servo")]
 impl ComputedValuesInner {
     /// Share ComputedValues but with different flags.
@@ -2742,6 +2817,15 @@ impl<'a> StyleBuilder<'a> {
     pub fn remove_flags(&self, flag: ComputedValueFlags) {
         let flags = self.flags() & !flag;
         self.flags.set(flags);
+    }
+
+    /// VIPER-PATCH(reset-struct-share): bit `i` is set when the builder owns
+    /// shared reset struct `i` (its own copy, which the share step may swap).
+    pub(crate) fn owned_shared_reset_structs(&self) -> u32 {
+        0
+        % for i, style_struct in enumerate(data.shared_reset_structs()):
+            | u32::from(matches!(self.${style_struct.ident}, StyleStructRef::Owned(..))) << ${i}
+        % endfor
     }
 
     /// Turns this `StyleBuilder` into a proper `ComputedValues` instance.

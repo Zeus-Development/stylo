@@ -105,6 +105,8 @@ pub mod prefs;
 pub mod properties_and_values;
 #[macro_use]
 pub mod queries;
+// VIPER-PATCH(reset-struct-share): equal reset structs shared by value.
+pub mod reset_struct_share;
 pub mod rule_cache;
 pub mod rule_collector;
 pub mod rule_tree;

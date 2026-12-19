@@ -25,6 +25,7 @@ use crate::properties::{
 use crate::properties::{CustomDeclaration, CustomDeclarationValue, UnparsedValue};
 use crate::properties_and_values::rule::Descriptors as PropertyDescriptors;
 use crate::properties_and_values::value::ComputedValue as ComputedRegisteredValue;
+use crate::reset_struct_share::ResetStructKeys;
 use crate::rule_cache::{RuleCache, RuleCacheConditions};
 use crate::rule_tree::{CascadeLevel, CascadeOrigin, RuleCascadeFlags, StrongRuleNode};
 use crate::selector_map::{PrecomputedHashMap, PrecomputedHashSet};
@@ -473,7 +474,24 @@ where
         }
     }
 
-    context.builder.build()
+    // VIPER-PATCH(reset-struct-share): the adjuster, the rule cache's
+    // bookkeeping (`modified_reset`) and the flags are done, so nothing reads
+    // which structs the style owns any more: the owned shared reset structs
+    // may now be swapped for equal ones the style's `Stylist` already holds.
+    let owned = context.builder.owned_shared_reset_structs();
+    let mut style = context.builder.build();
+    if owned != 0 {
+        if let (Some(share), Some(values)) = (stylist.reset_struct_share(), Arc::get_mut(&mut style)) {
+            share.share(
+                values,
+                owned,
+                &cascade.reset_struct_keys,
+                device.default_computed_values(),
+                inherited_style,
+            );
+        }
+    }
+    style
 }
 
 /// The flags a style that reuses another's reset structs from the rule cache
@@ -846,6 +864,9 @@ pub(crate) struct Cascade<'a> {
     /// VIPER-PATCH(math-font-size-specified): whether the element's own
     /// `font-size` declaration, the one applied, is `font-size: math`.
     math_font_size: bool,
+    /// VIPER-PATCH(reset-struct-share): the declarations that set each shared
+    /// reset struct, the share table's key.
+    reset_struct_keys: ResetStructKeys,
 }
 
 impl<'a> Cascade<'a> {
@@ -867,6 +888,8 @@ impl<'a> Cascade<'a> {
             references_from_non_custom_properties: Default::default(),
             // VIPER-PATCH(math-font-size-specified): none applied yet.
             math_font_size: false,
+            // VIPER-PATCH(reset-struct-share): no declaration applied yet.
+            reset_struct_keys: Default::default(),
         }
     }
 
@@ -886,6 +909,8 @@ impl<'a> Cascade<'a> {
             references_from_non_custom_properties: Default::default(),
             // VIPER-PATCH(math-font-size-specified): none applied yet.
             math_font_size: false,
+            // VIPER-PATCH(reset-struct-share): no declaration applied yet.
+            reset_struct_keys: Default::default(),
         }
     }
 
@@ -1079,6 +1104,8 @@ impl<'a> Cascade<'a> {
                     .set_writing_mode_dependency(wm);
                 longhand_id = longhand_id.to_physical(wm);
             }
+            // VIPER-PATCH(reset-struct-share): the share table's key.
+            self.reset_struct_keys.note(longhand_id, declaration.decl);
             self.apply_one_longhand(
                 context,
                 longhand_id,

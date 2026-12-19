@@ -225,6 +225,7 @@ apart from the packaging files.
 | `lazy-pseudo-rules-pub` | `stylo`: `stylist.rs` | Embedder access: `Stylist::lazy_pseudo_rules`, the matching half of `lazily_compute_pseudo_element_style` (whose cascade half, `compute_pseudo_element_style_with_inputs`, is public), is public, so an embedder can match a lazy pseudo-element's rules and take an equal sibling's style before it cascades (Viper #6233: a list's 2,000 equal `::marker` styles each cascaded in full and were then replaced by the previous sibling's, 78% of the measured page's style CPU). Visibility only: no code path changes | Viper's `viper-style` `cascade::pseudo::tests::shared_markers::equal_items_share_without_a_cascade` | Candidate; draft to the owner first | Viper MARKER-STYLE-SIBLING-REUSE-1 | 5 / 0 |
 | `servo-contain-intrinsic-size-auto` | `stylo`: `style_adjuster.rs` (with its test), `servo/media_features.rs` (the test device) | Standard: CSSWG issue 8407 resolved that `content-visibility: auto` makes `contain-intrinsic-size` gain `auto` at computed-value time, so a skipped box keeps its last remembered size; upstream's style adjuster does this (`adjust_for_contain_intrinsic_size`) for its other build only, so in servo builds `contain-intrinsic-size: 10px` under `content-visibility: auto` computed to `10px`, not `auto 10px` (WPT `css/css-sizing/contain-intrinsic-size/auto-013.html`; Viper #6254). It runs in every build, with the same body | `stylo` `style_adjuster::servo_contain_intrinsic_size_auto_tests`; Viper's `viper-style` `cascade` `fork_patches::cv_auto_intrinsic::content_visibility_auto_adds_auto_to_contain_intrinsic_size` | Report pending (owner, own words) | Viper STYLE-CV-AUTO-INTRINSIC-AUTO-1 | 9 / 55 |
 | `initial-values-order` | `stylo`: `stylist.rs` (with its test) | Determinism: `Stylist::rebuild_initial_values_for_custom_properties` filled the registered custom properties' initial values in the iteration order of the script registry and of each origin's `@property` registrations, both precomputed-hash maps. Their order follows the names' hashes and each map's insertion history, so two rebuilds of the same registrations could list the initial values in another order. `CustomPropertiesMap`'s equality reads order, so every element whose map came from them read as changed: after Viper's `precomputed-hash-mix` changed the hashes, a page registering 30 properties (Viper #6246, heavy-weather) restyled 9 to 18 elements a load for nothing, and Viper's from-scratch check found 739 such differences a load with every value equal. The initial values are now built by name, script registrations first, as before | `viper-style::cascade fork_patches::initial_values_order::registered_initial_values_are_built_by_name` | Not offered: upstream's AI usage policy forbids LLM-written code and prose; report pending (owner, own words) | Viper STYLE-SCRATCH-CUSTOM-PROPS-1 | 11 / 26 |
+| `reset-struct-share` | `stylo`: `reset_struct_share.rs` (new, with its tests), `properties/cascade.rs`, `properties/properties.mako.rs`, `properties/data.py`, `stylist.rs`, `lib.rs` | Memory: a cascade gives a style its own copy of a reset struct as soon as it sets one of the struct's longhands (`StyleStructRef::mutate`), whatever the value, and the rule cache, keyed by the whole rule node, living for one traversal and refusing any style whose reset property takes `var()`, can't share them. So a universal reset rule (`*, ::before, ::after { box-sizing: border-box; border: 0 solid; margin: 0; padding: 0 }`) gave every distinct style its own position, box, border, padding, margin and outline structs, against tens of distinct values (Viper #5940: heavy-weather 2,061 KiB of those copies, 186 KiB by value; heavy-npr 2,385 against 191). When the embedder turns it on (`Stylist::set_reset_struct_share`), each shared reset struct a style owns at the cascade's end, after the adjuster, the rule cache's bookkeeping and the flags, is swapped for an equal `Arc`: the default style's, the parent's, or one a per-stylist table holds under the key of the declarations that set it. `PartialEq` decides every share; the key only finds candidates (at most four a key). The embedder prunes the values no style holds after each traversal. Off, nothing changes | `stylo` `reset_struct_share::tests`; Viper's `viper-style` `cascade` `fork_patches::reset_struct_share` (four tests, among them a block changed in place through the CSSOM) | Viper's own; no upstream report | Viper STYLE-RESET-STRUCT-SHARE-1 | 358 / 61 |
 "Lines" counts added lines in the patched file, comments included, above
 and inside the test module. The `miri` proof is Viper's gate step `miri`, which runs
 `viper-style`'s API tests (selectors over Viper's DOM, through these thin
@@ -4137,6 +4138,65 @@ Problem, change, every spot, the Miri commands and the before/after results:
 - **Commands.** `cargo test -p stylo --features servo stylist::initial_values_order`.
 - **Upstream.** Not offered: upstream's AI usage policy forbids
   LLM-written code and prose. A report in the owner's own words is pending.
+
+## Patch `reset-struct-share`
+
+- **Problem.** A cascade gives a style its own copy of a reset struct as
+  soon as it sets one of the struct's longhands (`StyleStructRef::mutate`
+  clones the borrowed struct, whatever the value set). A universal reset
+  rule sets position, border, padding and margin longhands on every
+  element, so every distinct `ComputedValues` held its own copies of values
+  that every element shares. Viper #5940 measured, at `load` + 10 s:
+  heavy-weather 1,069 copies of `border` against 20 distinct values, and
+  the six structs' copies held 2,061 KiB against 186 KiB by value (heavy-npr
+  2,385 against 191). The rule cache can't share them: it is keyed by the
+  whole rule node (655 keys on that page), lives for one traversal, and
+  refuses every style whose reset property takes `var()` (all of that
+  page's).
+- **Change.** `ResetStructShare` (`reset_struct_share.rs`), owned by the
+  `Stylist` when the embedder turns it on (`set_reset_struct_share`; off by
+  default, and then nothing changes). The cascade notes, per shared reset
+  struct, the addresses of the declarations that set its longhands
+  (`ResetStructKeys`, in the loop that applies them). At its end, after the
+  adjuster, the rule cache's `modified_reset` bookkeeping and the flags,
+  each shared struct the style owns is swapped for an equal `Arc`, in this
+  order: the default style's, the parent's, or one the table holds under
+  the struct's key; otherwise the table keeps it. `PartialEq` decides every
+  share: a key only finds candidates, at most `CANDIDATES` (4) of them, the
+  oldest replaced, so a block changed in place or a freed block's address
+  reused may make a key miss or hold an extra value, never share an unequal
+  one. The embedder prunes the values only the table holds after each
+  traversal (`prune`). The shared structs are listed in `data.py`
+  (`SHARED_RESET_STRUCTS`), one generated arm each: the ten whose copies
+  held 32 KiB or more beyond their distinct values on a heavy page in
+  Viper #5940's census (position, box, border, padding, margin, outline,
+  background, svg, text and ui; column, counters, effects, page and table
+  held less).
+- **Spots.** `style/reset_struct_share.rs`; `style/properties/data.py`
+  (`SHARED_RESET_STRUCTS`, `shared_reset_structs`);
+  `style/properties/properties.mako.rs` (`SHARED_RESET_STRUCTS`,
+  `LonghandId::shared_reset_struct`, `ResetStructTables`,
+  `ComputedValuesInner::share_reset_structs`,
+  `StyleBuilder::owned_shared_reset_structs`);
+  `style/properties/cascade.rs` (`Cascade::reset_struct_keys`, its note in
+  `apply_non_prioritary_properties`, the share step at the end of
+  `apply_declarations`); `style/stylist.rs` (`reset_struct_share`,
+  `set_reset_struct_share`); `style/lib.rs`.
+- **Threads.** The table's lock is uncontended when the traversal runs on
+  one thread, as Viper's does. A pooled traversal would want each thread's
+  own tables, merged after the traversal.
+- **Fork tests.** `reset_struct_share::tests`: equal values share and
+  unequal ones never do under one key, the default's and the parent's come
+  first; a key holds at most the latest four values; a value no style holds
+  leaves the table at the prune.
+- **Viper proof.** `viper-style`'s `fork_patches::reset_struct_share`:
+  three styles of distinct rule nodes share their reset structs; unequal
+  values stay apart; a declaration block changed in place through the CSSOM
+  gives every element its new value; a value no element uses leaves the
+  table after the next restyle. Viper #5940's census before and after.
+- **Commands.** `cargo test -p stylo --features servo --lib reset_struct_share`.
+- **Upstream.** Not offered: upstream's AI usage policy forbids
+  LLM-written code and prose. Viper's own; no upstream report.
 
 ## Retired patches
 
