@@ -224,6 +224,7 @@ apart from the packaging files.
 | `bloom-attr-hashes-last` | `selectors`: `parser.rs`, `relative_selector/filter.rs`; `stylo`: `servo/selector_parser.rs` | Performance: the style bloom filter holds every ancestor's attribute names but `class`, `id` and `style` (`each_relevant_element_hash`), yet the servo `SelectorImpl` collected no attribute name into a selector's ancestor hashes (`should_collect_attr_hash` defaulted to false; only the other build's impl overrides it), so a selector with an attribute in an ancestor compound never fast-rejected on it (Viper #5966: on a measured page 3,380 checks per load rejected 7.6% of the time, 100% with the names). The servo impl now collects them as the other build's does, and `AncestorHashes::new` collects in two passes, every other kind first and attribute names into the slots left, so no selector loses a type, id, class or namespace hash it kept (27 corpus selectors would have under the nearest-first order). The relative-selector filter keeps one pass | `selectors` `parser::tests::attribute_hashes_take_only_the_slots_the_other_kinds_leave`; Viper's `viper-style` `cascade` `bloom_attributes::ancestor_attribute_names_fast_reject_after_the_other_kinds` and the attribute-in-ancestor matching tests beside it | Candidate; draft to the owner first | Viper STYLE-BLOOM-ATTR-HASHES-1 | 71 / 60 |
 | `lazy-pseudo-rules-pub` | `stylo`: `stylist.rs` | Embedder access: `Stylist::lazy_pseudo_rules`, the matching half of `lazily_compute_pseudo_element_style` (whose cascade half, `compute_pseudo_element_style_with_inputs`, is public), is public, so an embedder can match a lazy pseudo-element's rules and take an equal sibling's style before it cascades (Viper #6233: a list's 2,000 equal `::marker` styles each cascaded in full and were then replaced by the previous sibling's, 78% of the measured page's style CPU). Visibility only: no code path changes | Viper's `viper-style` `cascade::pseudo::tests::shared_markers::equal_items_share_without_a_cascade` | Candidate; draft to the owner first | Viper MARKER-STYLE-SIBLING-REUSE-1 | 5 / 0 |
 | `servo-contain-intrinsic-size-auto` | `stylo`: `style_adjuster.rs` (with its test), `servo/media_features.rs` (the test device) | Standard: CSSWG issue 8407 resolved that `content-visibility: auto` makes `contain-intrinsic-size` gain `auto` at computed-value time, so a skipped box keeps its last remembered size; upstream's style adjuster does this (`adjust_for_contain_intrinsic_size`) for its other build only, so in servo builds `contain-intrinsic-size: 10px` under `content-visibility: auto` computed to `10px`, not `auto 10px` (WPT `css/css-sizing/contain-intrinsic-size/auto-013.html`; Viper #6254). It runs in every build, with the same body | `stylo` `style_adjuster::servo_contain_intrinsic_size_auto_tests`; Viper's `viper-style` `cascade` `fork_patches::cv_auto_intrinsic::content_visibility_auto_adds_auto_to_contain_intrinsic_size` | Report pending (owner, own words) | Viper STYLE-CV-AUTO-INTRINSIC-AUTO-1 | 9 / 55 |
+| `initial-values-order` | `stylo`: `stylist.rs` (with its test) | Determinism: `Stylist::rebuild_initial_values_for_custom_properties` filled the registered custom properties' initial values in the iteration order of the script registry and of each origin's `@property` registrations, both precomputed-hash maps. Their order follows the names' hashes and each map's insertion history, so two rebuilds of the same registrations could list the initial values in another order. `CustomPropertiesMap`'s equality reads order, so every element whose map came from them read as changed: after Viper's `precomputed-hash-mix` changed the hashes, a page registering 30 properties (Viper #6246, heavy-weather) restyled 9 to 18 elements a load for nothing, and Viper's from-scratch check found 739 such differences a load with every value equal. The initial values are now built by name, script registrations first, as before | `viper-style::cascade fork_patches::initial_values_order::registered_initial_values_are_built_by_name` | Not offered: upstream's AI usage policy forbids LLM-written code and prose; report pending (owner, own words) | Viper STYLE-SCRATCH-CUSTOM-PROPS-1 | 11 / 26 |
 "Lines" counts added lines in the patched file, comments included, above
 and inside the test module. The `miri` proof is Viper's gate step `miri`, which runs
 `viper-style`'s API tests (selectors over Viper's DOM, through these thin
@@ -4103,6 +4104,39 @@ Problem, change, every spot, the Miri commands and the before/after results:
 - **Upstream.** Standard, so a candidate; the Servo book's AI usage policy
   forbids AI-written issues, pull requests and comments, so the owner
   reports it in their own words.
+
+## Patch `initial-values-order`
+
+- **Problem.** `Stylist::rebuild_initial_values_for_custom_properties`
+  inserted each registered custom property's initial value in the
+  iteration order of two precomputed-hash maps: the script registry and
+  each origin's `custom_property_registrations`. That order follows the
+  names' hashes and each map's insertion history. `CustomPropertiesMap`'s
+  equality is ordered, so two rebuilds of the same registrations could give
+  maps that hold the same values and still compare unequal, and a restyle
+  read every element whose map came from them as changed (`REPAINT`
+  damage, a style-query hint for its children). After
+  `precomputed-hash-mix` changed the hashes, Viper #6246 counted 9 to 18
+  such restyles a load on a page that registers 30 properties, against 0
+  before, and Viper's from-scratch check found 739 differences a load with
+  every value equal.
+- **Change.** Both maps' entries are read sorted by name (`by_name`), script
+  registrations first and a name registered in both taken from the script
+  registry, as before. The ordered equality stays: equal registrations now
+  give maps in one order.
+- **Spots.** `style/stylist.rs` (`rebuild_initial_values_for_custom_properties`,
+  `by_name`).
+- **Fork tests.** `stylist::initial_values_order_is_by_name_whatever_the_hash_state`:
+  two maps of the same names built along other histories (another
+  insertion order, a grown and emptied table) list them in one order.
+- **Viper proof.** `viper-style`'s
+  `fork_patches::initial_values_order::registered_initial_values_are_built_by_name`
+  (a document's registered properties come out in name order whatever
+  order its sheet registers them in), and Viper #6246's heavy-weather count
+  (0 order-only restyles).
+- **Commands.** `cargo test -p stylo --features servo stylist::initial_values_order`.
+- **Upstream.** Not offered: upstream's AI usage policy forbids
+  LLM-written code and prose. A report in the owner's own words is pending.
 
 ## Retired patches
 

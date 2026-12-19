@@ -937,7 +937,15 @@ impl Stylist {
                 &mut tree_counting_caches,
             );
 
-            for (k, v) in self.custom_property_script_registry().properties().iter() {
+            // VIPER-PATCH(initial-values-order): both registries are
+            // precomputed-hash maps, whose iteration order follows the names'
+            // hashes and each map's insertion history. So two rebuilds of the
+            // same registrations could list the initial values in another
+            // order, which `CustomPropertiesMap`'s ordered equality reads as a
+            // change: every element whose map came from them then restyled
+            // for nothing. They are built by name instead, script
+            // registrations first, as before.
+            for (k, v) in by_name(self.custom_property_script_registry().properties().iter()) {
                 seen_names.insert(k.clone());
                 let Ok(value) = v.compute_initial_value(&context) else {
                     continue;
@@ -950,7 +958,7 @@ impl Stylist {
                 map.insert(k, value);
             }
             for (data, _) in self.iter_origins() {
-                for (k, v) in data.custom_property_registrations.iter() {
+                for (k, v) in by_name(data.custom_property_registrations.0.iter()) {
                     if seen_names.insert(k.clone()) {
                         let last_value = &v.last().unwrap().0;
                         let Ok(value) = last_value.compute_initial_value(&context) else {
@@ -2237,6 +2245,15 @@ impl<T> Default for LayerOrderedVec<T> {
     fn default() -> Self {
         Self(Default::default())
     }
+}
+
+/// VIPER-PATCH(initial-values-order): `entries` sorted by name, so that a
+/// hash map's entries come out in one order whatever its hash state
+/// (`Stylist::rebuild_initial_values_for_custom_properties`).
+fn by_name<'a, V>(entries: impl Iterator<Item = (&'a Atom, &'a V)>) -> Vec<(&'a Atom, &'a V)> {
+    let mut entries: Vec<_> = entries.collect();
+    entries.sort_unstable_by(|(a, _), (b, _)| str::cmp(a, b));
+    entries
 }
 
 /// A map that is sorted in layer order.
@@ -5135,4 +5152,31 @@ pub fn needs_revalidation_for_testing(s: &Selector<SelectorImpl>) -> bool {
     };
     s.visit(&mut visitor);
     needs_revalidation
+}
+
+// VIPER-PATCH(initial-values-order): two maps of the same names, built along
+// other histories (another insertion order, a grown and emptied table), list
+// them in one order by name.
+#[test]
+fn initial_values_order_is_by_name_whatever_the_hash_state() {
+    let names = ["zz", "a", "mm", "b2", "tw-ring-offset-width", "x"];
+    let mut first: PrecomputedHashMap<Atom, usize> = PrecomputedHashMap::default();
+    for (i, name) in names.iter().enumerate() {
+        first.insert(Atom::from(*name), i);
+    }
+    let mut second: PrecomputedHashMap<Atom, usize> = PrecomputedHashMap::default();
+    for i in 0..500 {
+        second.insert(Atom::from(format!("filler-{i}").as_str()), 0);
+    }
+    second.clear();
+    for (i, name) in names.iter().enumerate().rev() {
+        second.insert(Atom::from(*name), i);
+    }
+    let order = |map: &PrecomputedHashMap<Atom, usize>| -> Vec<String> {
+        by_name(map.iter()).into_iter().map(|(name, _)| name.to_string()).collect()
+    };
+    let mut sorted: Vec<String> = names.iter().map(|name| name.to_string()).collect();
+    sorted.sort();
+    assert_eq!(order(&first), sorted);
+    assert_eq!(order(&second), sorted);
 }
