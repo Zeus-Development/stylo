@@ -9,7 +9,8 @@
 
 use crate::LocalName;
 use crate::dom::{SendElement, TElement};
-use atomic_refcell::{AtomicRefCell, AtomicRefMut};
+use crate::thread_cache::{Slot, ThreadCache};
+use std::sync::Arc;
 use selectors::bloom::BloomFilter;
 use smallvec::SmallVec;
 
@@ -18,36 +19,10 @@ thread_local! {
     /// such that they can be reused across style traversals. StyleBloom is responsible
     /// for ensuring that the bloom filter is zeroed when it is dropped.
     ///
-    /// We intentionally leak this from TLS because we don't have the guarantee
-    /// of TLS destructors to run in worker threads.
-    ///
-    /// Also, leaking it guarantees that we can borrow it indefinitely.
-    ///
-    /// We could change this once https://github.com/rayon-rs/rayon/issues/688
-    /// is fixed, hopefully, which point we'd need to change the filter member below to be an
-    /// arc and carry an owning reference around or so.
-    // VIPER-PATCH(thread-cache-miri-root): leaked through `leak_thread_cache`.
-    static BLOOM_KEY: &'static AtomicRefCell<BloomFilter> = leak_thread_cache();
-}
-
-/// Leaks a default `T` for a thread-local cache that lives as long as the
-/// process (see `BLOOM_KEY`).
-// VIPER-PATCH(thread-cache-miri-root): the leak is intended, once per thread
-// that styles, but Miri's leak check reports it when a test thread exits.
-// Under Miri the allocation is registered as a static root (Miri's
-// `miri_static_root`), so that only this intended leak is exempt and every
-// other leak is still reported. Builds outside Miri are unchanged.
-pub(crate) fn leak_thread_cache<T: Default>() -> &'static T {
-    let cache: &'static T = Box::leak(Box::default());
-    #[cfg(miri)]
-    {
-        unsafe extern "Rust" {
-            fn miri_static_root(ptr: *const u8);
-        }
-        // Safety: Miri's own function; it only marks the allocation.
-        unsafe { miri_static_root((cache as *const T).cast()) };
-    }
-    cache
+    // VIPER-PATCH(thread-cache-release): a slot of `crate::thread_cache`
+    // instead of a leaked `&'static`: the thread's exit frees the filter, and
+    // `release_idle` frees it while no traversal holds it.
+    static BLOOM_KEY: Arc<Slot<BloomFilter>> = Slot::registered();
 }
 
 /// A struct that allows us to fast-reject deep descendant selectors avoiding
@@ -83,10 +58,11 @@ pub(crate) fn leak_thread_cache<T: Default>() -> &'static T {
 ///
 pub struct StyleBloom<E: TElement> {
     /// A handle to the bloom filter from the thread upon which this StyleBloom
-    /// was created. We use AtomicRefCell so that this is all |Send|, which allows
-    /// StyleBloom to live in ThreadLocalStyleContext, which is dropped from the
-    /// parent thread.
-    filter: AtomicRefMut<'static, BloomFilter>,
+    /// was created. It is |Send|, which allows StyleBloom to live in
+    /// ThreadLocalStyleContext, which is dropped from the parent thread.
+    // VIPER-PATCH(thread-cache-release): taken from the thread's slot, and
+    // back there when dropped.
+    filter: ThreadCache<BloomFilter>,
 
     /// The stack of elements that this bloom filter contains, along with the
     /// number of hashes pushed for each element.
@@ -171,9 +147,8 @@ impl<E: TElement> Default for StyleBloom<E> {
 }
 
 impl<E: TElement> StyleBloom<E> {
-    /// Create an empty `StyleBloom`. Because StyleBloom acquires the thread-
-    /// local filter buffer, creating multiple live StyleBloom instances at
-    /// the same time on the same thread will panic.
+    /// Create an empty `StyleBloom`. It takes the thread-local filter buffer;
+    /// a second live StyleBloom on the same thread makes its own.
 
     // Forced out of line to limit stack frame sizes after extra inlining from
     // https://github.com/rust-lang/rust/pull/43931
@@ -181,7 +156,7 @@ impl<E: TElement> StyleBloom<E> {
     // See https://github.com/servo/servo/pull/18420#issuecomment-328769322
     #[inline(never)]
     pub fn new() -> Self {
-        let filter = BLOOM_KEY.with(|b| b.borrow_mut());
+        let filter = BLOOM_KEY.with(Slot::take);
         debug_assert!(
             filter.is_zeroed(),
             "Forgot to zero the bloom filter last time"

@@ -123,6 +123,8 @@ pub mod stylesheet_set;
 pub mod stylesheets;
 pub mod stylist;
 pub mod thread_state;
+// VIPER-PATCH(thread-cache-release): the releasable per-thread caches.
+pub mod thread_cache;
 pub mod traversal;
 pub mod traversal_flags;
 pub mod typed_om;
