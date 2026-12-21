@@ -227,6 +227,7 @@ apart from the packaging files.
 | `initial-values-order` | `stylo`: `stylist.rs` (with its test) | Determinism: `Stylist::rebuild_initial_values_for_custom_properties` filled the registered custom properties' initial values in the iteration order of the script registry and of each origin's `@property` registrations, both precomputed-hash maps. Their order follows the names' hashes and each map's insertion history, so two rebuilds of the same registrations could list the initial values in another order. `CustomPropertiesMap`'s equality reads order, so every element whose map came from them read as changed: after Viper's `precomputed-hash-mix` changed the hashes, a page registering 30 properties (Viper #6246, heavy-weather) restyled 9 to 18 elements a load for nothing, and Viper's from-scratch check found 739 such differences a load with every value equal. The initial values are now built by name, script registrations first, as before | `viper-style::cascade fork_patches::initial_values_order::registered_initial_values_are_built_by_name` | Not offered: upstream's AI usage policy forbids LLM-written code and prose; report pending (owner, own words) | Viper STYLE-SCRATCH-CUSTOM-PROPS-1 | 11 / 26 |
 | `reset-struct-share` | `stylo`: `reset_struct_share.rs` (new, with its tests), `properties/cascade.rs`, `properties/properties.mako.rs`, `properties/data.py`, `stylist.rs`, `lib.rs` | Memory: a cascade gives a style its own copy of a reset struct as soon as it sets one of the struct's longhands (`StyleStructRef::mutate`), whatever the value, and the rule cache, keyed by the whole rule node, living for one traversal and refusing any style whose reset property takes `var()`, can't share them. So a universal reset rule (`*, ::before, ::after { box-sizing: border-box; border: 0 solid; margin: 0; padding: 0 }`) gave every distinct style its own position, box, border, padding, margin and outline structs, against tens of distinct values (Viper #5940: heavy-weather 2,061 KiB of those copies, 186 KiB by value; heavy-npr 2,385 against 191). When the embedder turns it on (`Stylist::set_reset_struct_share`), each shared reset struct a style owns at the cascade's end, after the adjuster, the rule cache's bookkeeping and the flags, is swapped for an equal `Arc`: the default style's, the parent's, or one a per-stylist table holds under the key of the declarations that set it. `PartialEq` decides every share; the key only finds candidates (at most four a key). The embedder prunes the values no style holds after each traversal. Off, nothing changes | `stylo` `reset_struct_share::tests`; Viper's `viper-style` `cascade` `fork_patches::reset_struct_share` (four tests, among them a block changed in place through the CSSOM) | Viper's own; no upstream report | Viper STYLE-RESET-STRUCT-SHARE-1 | 358 / 61 |
 | `overflow-clip-margin-negative` | `stylo`: `values/specified/box.rs`, `values/computed/box.rs`, `properties/declaration_block.rs` (its test) | Standard: the CSSWG resolved on 2025-01-30 (w3c/csswg-drafts#11355) to "allow negative lengths in overflow-clip-margin, with the obvious effect", tested by WPT's `css/css-overflow/parsing/overflow-clip-margin.html` (`-10px`, `content-box -10px`, `calc(-50px)`) and the reftests `overflow-clip-margin-016`/`017`; upstream kept the older `<visual-box> \|\| <length [0,∞]>`, so a negative declaration was dropped and the cascaded value stayed (Viper #6119 measured 120 by 120 where Chrome 158 gives 100 by 100). The specified and computed offset is a `<length>` of either sign; the visual box, the serialization and the animation are upstream's | `stylo` `overflow_clip_margin_negative_tests`; Viper's `viper-style` `cascade` `fork_patches::overflow_clip_margin_negative::a_negative_overflow_clip_margin_computes` | Viper's own; no upstream report | Viper STYLE-OVERFLOW-CLIP-MARGIN-NEGATIVE-1 | 16 / 31 |
+| `keyframe-extrapolation` | `stylo`: `servo/animation.rs` (with its tests) | Standard: Web Animations 1 section 5.3.4 samples a keyframe effect at its transformed progress, which an easing such as `cubic-bezier(0, 1.83, 1, 1.83)` takes outside `[0, 1]`: before 0 the first keyframe interval and past 1 the last one extrapolate. Viper applies an effect's easing (`Element.animate()`) itself and wrote the result as the paused progress, which the sampler clamps to the end keyframe past 1 and fills (or drops) below 0, so `contain-intrinsic-size` from `20px 40px` to `30px 50px` at 1.5 read `30px 50px`, not `35px 55px` (WPT `css/css-sizing/contain-intrinsic-size/animation/contain-intrinsic-size-interpolation.html`, `css/css-viewport/animations/zoom-interpolation.html`; Viper #6347). CSS Animations already extrapolate, through a keyframe's timing function. `Animation::extrapolated_progress`, which the embedder sets on a paused animation that has a value, takes the sampler to that interval, each property's own, interpolated past its end with its start keyframe's easing; every type's `Animate` decides its value, as for CSS Animations | `stylo` `servo::animation::keyframe_extrapolation_tests`; Viper's `viper-style` `animation::script::tests::an_overshooting_easing_extrapolates_the_keyframes` | Not offered: upstream's AI usage policy forbids LLM-written code and prose; Viper's own, no upstream report | Viper WEB-ANIMATIONS-KEYFRAME-EXTRAPOLATION-1 | 63 / 85 |
 "Lines" counts added lines in the patched file, comments included, above
 and inside the test module. The `miri` proof is Viper's gate step `miri`, which runs
 `viper-style`'s API tests (selectors over Viper's DOM, through these thin
@@ -4228,6 +4229,48 @@ Problem, change, every spot, the Miri commands and the before/after results:
   vendored parsing WPT, and viper-layout's and viper-raster's clip-margin
   tests against Chrome 158 (Viper #6327).
 - **Commands.** `cargo test -p stylo --features servo --lib overflow_clip_margin_negative`.
+- **Upstream.** Not offered: upstream's AI usage policy forbids
+  LLM-written code and prose. Viper's own; no upstream report.
+
+## Patch `keyframe-extrapolation`
+
+- **Problem.** Web Animations 1 section 5.3.4 samples a keyframe effect at
+  its transformed progress (section 4.9), the iteration progress after the
+  effect's easing, which an overshooting easing takes outside `[0, 1]`:
+  below 0 the first keyframe interval extrapolates and past 1 the last one
+  does. Viper applies an effect's easing itself and writes the result as
+  the paused progress, and the sampler clamps a progress past 1 to the end
+  keyframe and fills (or, without a backwards fill, drops) one below 0. So
+  through `Element.animate()` `contain-intrinsic-size` from `20px 40px` to
+  `30px 50px` at 1.5 read `30px 50px`, not `35px 55px`, and `zoom` from 1
+  to 2 read 2, not 2.5, while CSS Animations, whose easing is a keyframe's
+  timing function, extrapolate (WPT
+  `css/css-sizing/contain-intrinsic-size/animation/contain-intrinsic-size-interpolation.html`
+  and `css/css-viewport/animations/zoom-interpolation.html`; Viper #6347).
+- **Change.** `Animation` gains `extrapolated_progress`, the transformed
+  progress (a keyframe offset) the embedder gives a paused animation that
+  has a value, its fill already decided, when the easing took it outside
+  `[0, 1]`; the paused progress keeps the nearer end, so phases, fills and
+  ends are unchanged. With it `get_property_declaration_at_time` takes, for
+  each animating property, its first interval before 0 or its last past 1
+  (the keyframes that declare the property, as the in-range path finds
+  them) and interpolates past the interval's end with its start keyframe's
+  easing (`PropertyAnimation::calculate_value`), so each type's `Animate`
+  decides the value as it does for CSS Animations. `update_from_other`
+  keeps it while the animation stays paused.
+- **Spots.** `style/servo/animation.rs` (the field, its three
+  initializers, `update_from_other`, `get_property_declaration_at_time`,
+  `extrapolate`; the test helpers of `underlying_value_tests` visible to
+  the new tests).
+- **Fork tests.** `keyframe_extrapolation_tests`: the first interval
+  extrapolates before 0 and the last past 1; a property not declared in the
+  keyframe next to the end extrapolates its own interval; without the field
+  the end holds; a change from style keeps it while paused.
+- **Viper proof.** `viper-style`'s
+  `animation::script::tests::an_overshooting_easing_extrapolates_the_keyframes`
+  (`Element.animate()` with an overshooting easing reads the extrapolated
+  value), and the WPT subtests above.
+- **Commands.** `cargo test -p stylo --features servo --lib keyframe_extrapolation`.
 - **Upstream.** Not offered: upstream's AI usage policy forbids
   LLM-written code and prose. Viper's own; no upstream report.
 
