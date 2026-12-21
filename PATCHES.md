@@ -228,6 +228,7 @@ apart from the packaging files.
 | `reset-struct-share` | `stylo`: `reset_struct_share.rs` (new, with its tests), `properties/cascade.rs`, `properties/properties.mako.rs`, `properties/data.py`, `stylist.rs`, `lib.rs` | Memory: a cascade gives a style its own copy of a reset struct as soon as it sets one of the struct's longhands (`StyleStructRef::mutate`), whatever the value, and the rule cache, keyed by the whole rule node, living for one traversal and refusing any style whose reset property takes `var()`, can't share them. So a universal reset rule (`*, ::before, ::after { box-sizing: border-box; border: 0 solid; margin: 0; padding: 0 }`) gave every distinct style its own position, box, border, padding, margin and outline structs, against tens of distinct values (Viper #5940: heavy-weather 2,061 KiB of those copies, 186 KiB by value; heavy-npr 2,385 against 191). When the embedder turns it on (`Stylist::set_reset_struct_share`), each shared reset struct a style owns at the cascade's end, after the adjuster, the rule cache's bookkeeping and the flags, is swapped for an equal `Arc`: the default style's, the parent's, or one a per-stylist table holds under the key of the declarations that set it. `PartialEq` decides every share; the key only finds candidates (at most four a key). The embedder prunes the values no style holds after each traversal. Off, nothing changes | `stylo` `reset_struct_share::tests`; Viper's `viper-style` `cascade` `fork_patches::reset_struct_share` (four tests, among them a block changed in place through the CSSOM) | Viper's own; no upstream report | Viper STYLE-RESET-STRUCT-SHARE-1 | 358 / 61 |
 | `overflow-clip-margin-negative` | `stylo`: `values/specified/box.rs`, `values/computed/box.rs`, `properties/declaration_block.rs` (its test) | Standard: the CSSWG resolved on 2025-01-30 (w3c/csswg-drafts#11355) to "allow negative lengths in overflow-clip-margin, with the obvious effect", tested by WPT's `css/css-overflow/parsing/overflow-clip-margin.html` (`-10px`, `content-box -10px`, `calc(-50px)`) and the reftests `overflow-clip-margin-016`/`017`; upstream kept the older `<visual-box> \|\| <length [0,∞]>`, so a negative declaration was dropped and the cascaded value stayed (Viper #6119 measured 120 by 120 where Chrome 158 gives 100 by 100). The specified and computed offset is a `<length>` of either sign; the visual box, the serialization and the animation are upstream's | `stylo` `overflow_clip_margin_negative_tests`; Viper's `viper-style` `cascade` `fork_patches::overflow_clip_margin_negative::a_negative_overflow_clip_margin_computes` | Viper's own; no upstream report | Viper STYLE-OVERFLOW-CLIP-MARGIN-NEGATIVE-1 | 16 / 31 |
 | `keyframe-extrapolation` | `stylo`: `servo/animation.rs` (with its tests) | Standard: Web Animations 1 section 5.3.4 samples a keyframe effect at its transformed progress, which an easing such as `cubic-bezier(0, 1.83, 1, 1.83)` takes outside `[0, 1]`: before 0 the first keyframe interval and past 1 the last one extrapolate. Viper applies an effect's easing (`Element.animate()`) itself and wrote the result as the paused progress, which the sampler clamps to the end keyframe past 1 and fills (or drops) below 0, so `contain-intrinsic-size` from `20px 40px` to `30px 50px` at 1.5 read `30px 50px`, not `35px 55px` (WPT `css/css-sizing/contain-intrinsic-size/animation/contain-intrinsic-size-interpolation.html`, `css/css-viewport/animations/zoom-interpolation.html`; Viper #6347). CSS Animations already extrapolate, through a keyframe's timing function. `Animation::extrapolated_progress`, which the embedder sets on a paused animation that has a value, takes the sampler to that interval, each property's own, interpolated past its end with its start keyframe's easing; every type's `Animate` decides its value, as for CSS Animations | `stylo` `servo::animation::keyframe_extrapolation_tests`; Viper's `viper-style` `animation::script::tests::an_overshooting_easing_extrapolates_the_keyframes` | Not offered: upstream's AI usage policy forbids LLM-written code and prose; Viper's own, no upstream report | Viper WEB-ANIMATIONS-KEYFRAME-EXTRAPOLATION-1 | 63 / 85 |
+| `viewport-units-exact` | `stylo`: `values/specified/length.rs` (with its test) | Standard: CSS Values 4 section 6.1.2 makes `1vw` 1% of the viewport's width, and Chrome 158 computes the exact fraction (`2vw` of 1024px is 20.48px, `3.3vh` of 768px 25.344px). `NoCalcLength::viewport_percentage_to_computed_value` truncated the product to whole app units (1/60 px), Gecko's model, so Viper's `2vw` was 20.4667px: on 180 values of Viper #6429's step 0 every Viper value matched the truncation and every Chrome value the exact fraction, a box was one layout unit (1/64 px) short where the cut crossed one, 40 stacked `3.3vh` boxes ended 0.625px higher, and text sized in these units shrank. Servo builds keep the exact fraction; Gecko builds still truncate. Every unit of the family (`vw`, `vh`, `vmin`, `vmax`, `vi`, `vb` and their `s`/`l`/`d` forms) takes this one path | `stylo` `viewport_units_exact_tests`; Viper's `viper-style` `cascade` `fork_patches::viewport_units_exact::viewport_units_compute_the_exact_fraction` | Viper's own; no upstream report | Viper STYLE-VIEWPORT-UNITS-PRECISION-1 | 10 / 85 |
 "Lines" counts added lines in the patched file, comments included, above
 and inside the test module. The `miri` proof is Viper's gate step `miri`, which runs
 `viper-style`'s API tests (selectors over Viper's DOM, through these thin
@@ -4271,6 +4272,38 @@ Problem, change, every spot, the Miri commands and the before/after results:
   (`Element.animate()` with an overshooting easing reads the extrapolated
   value), and the WPT subtests above.
 - **Commands.** `cargo test -p stylo --features servo --lib keyframe_extrapolation`.
+- **Upstream.** Not offered: upstream's AI usage policy forbids
+  LLM-written code and prose. Viper's own; no upstream report.
+
+## Patch `viewport-units-exact`
+
+- **Problem.** CSS Values 4 section 6.1.2 defines `1vw` as 1% of the
+  viewport's width (and `vh`, `vi`, `vb`, `vmin`, `vmax` and their small,
+  large and dynamic forms alike), and Chrome 158 computes the exact
+  fraction: `2vw` of a 1024px viewport is 20.48px and `3.3vh` of 768px is
+  25.344px. `NoCalcLength::viewport_percentage_to_computed_value`
+  truncated the product to whole app units (1/60 px), as Gecko keeps
+  lengths, so Viper computed 20.4667px and 25.3333px. Viper #6429's step 0
+  measured 180 values at four viewport sizes: every Viper value equals
+  `trunc(side x 60 x factor / 100) / 60` and every Chrome value the exact
+  fraction. In layout a box came out one layout unit (1/64 px) short
+  wherever the cut crossed one, 40 stacked `3.3vh` boxes ended 0.625px
+  higher, and fonts sized in these units were smaller (0.065% at `2vw`).
+- **Change.** Servo builds divide the zoomed viewport side times the
+  factor by 100 and by `AU_PER_PX` in `f64`, with no truncation; Gecko
+  builds keep it. The viewport side stays in app units, exact for a
+  whole-pixel viewport.
+- **Spots.** `style/values/specified/length.rs`: the end of
+  `viewport_percentage_to_computed_value`, and the test module at the
+  file's end.
+- **Fork tests.** `viewport_units_exact_tests::viewport_units_compute_the_exact_fraction`:
+  `vw`, `vh`, `vmin`, `vmax`, `svw`, `lvh` and `dvmin` at 1024 x 768,
+  1023 x 767 and 390 x 844 compute Chrome 158's values.
+- **Viper proof.** `viper-style`'s `cascade`
+  `fork_patches::viewport_units_exact::viewport_units_compute_the_exact_fraction`
+  (step 0's values through a document's cascade, `vi`/`vb` in a vertical
+  writing mode included).
+- **Commands.** `cargo test -p stylo --features servo --lib viewport_units_exact`.
 - **Upstream.** Not offered: upstream's AI usage policy forbids
   LLM-written code and prose. Viper's own; no upstream report.
 
