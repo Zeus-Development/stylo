@@ -14,7 +14,7 @@ use crate::values::generics::box_::{
     GenericLineClamp, GenericOverflowClipMargin, GenericPerspective, GenericScrollbarInset,
     MaxLines, OverflowClipMarginBox,
 };
-use crate::values::specified::length::{LengthPercentage, NonNegativeLength};
+use crate::values::specified::length::{Length, LengthPercentage, NonNegativeLength};
 use crate::values::specified::{AllowQuirks, NonNegativeNumberOrPercentage, PositiveInteger};
 use crate::values::CustomIdent;
 use cssparser::Parser;
@@ -80,19 +80,24 @@ bitflags! {
 }
 
 /// The specified value of `overflow-clip-margin`.
-pub type OverflowClipMargin = GenericOverflowClipMargin<NonNegativeLength>;
+// VIPER-PATCH(overflow-clip-margin-negative): a `<length>` of either sign, as
+// the CSSWG resolved on 2025-01-30 (w3c/csswg-drafts#11355, "allow negative
+// lengths in overflow-clip-margin, with the obvious effect") and WPT's
+// css/css-overflow/parsing/overflow-clip-margin.html and
+// overflow-clip-margin-016/017 assert; upstream kept the older
+// `<length [0,∞]>` and dropped a negative declaration.
+pub type OverflowClipMargin = GenericOverflowClipMargin<Length>;
 
 impl Parse for OverflowClipMargin {
-    // <visual-box> || <length [0,∞]>
+    // <visual-box> || <length>
     fn parse(context: &ParserContext, input: &mut Parser) -> Result<Self, ParseError> {
         use crate::Zero;
         let mut offset = None;
         let mut visual_box = None;
         loop {
             if offset.is_none() {
-                offset = input
-                    .try_parse(|i| NonNegativeLength::parse(context, i))
-                    .ok();
+                // VIPER-PATCH(overflow-clip-margin-negative): any sign.
+                offset = input.try_parse(|i| Length::parse(context, i)).ok();
             }
             if visual_box.is_none() {
                 visual_box = input.try_parse(OverflowClipMarginBox::parse).ok();
@@ -106,7 +111,7 @@ impl Parse for OverflowClipMargin {
             return Err(ParseError::custom(StyleParseErrorKind::UnspecifiedError));
         }
         Ok(Self {
-            offset: offset.unwrap_or_else(NonNegativeLength::zero),
+            offset: offset.unwrap_or_else(Length::zero),
             visual_box: visual_box.unwrap_or(OverflowClipMarginBox::PaddingBox),
         })
     }

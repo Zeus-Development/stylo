@@ -3175,3 +3175,35 @@ mod unresolved_url_equality_tests {
         assert!(block(base, a) == block(base, "background-image: url(https://a.test/dir/a.png)"));
     }
 }
+
+// VIPER-PATCH(overflow-clip-margin-negative): the patch's fork test, WPT's
+// css/css-overflow/parsing/overflow-clip-margin.html.
+#[cfg(test)]
+mod overflow_clip_margin_negative_tests {
+    use super::servo_scrollbars_margin_trim_tests::declared;
+
+    #[test]
+    fn overflow_clip_margin_takes_a_length_of_either_sign() {
+        for (css, serialized) in [
+            ("10px", "10px"),
+            ("-10px", "-10px"),
+            ("-10px content-box", "content-box -10px"),
+            ("content-box -1px", "content-box -1px"),
+            ("-10px border-box", "border-box -10px"),
+            ("padding-box -10px", "-10px"),
+            ("0px content-box", "content-box"),
+            ("calc(100px - 150px)", "calc(-50px)"),
+            ("calc(0.5em - 100px)", "calc(0.5em - 100px)"),
+            (
+                "border-box calc(0.5em - 100px)",
+                "border-box calc(0.5em - 100px)",
+            ),
+        ] {
+            let found = declared("overflow-clip-margin", css);
+            assert_eq!(found.as_deref(), Some(serialized), "{css}");
+        }
+        for css in ["calc(100% - 50px)", "margin-box", "-10px -10px", "10%"] {
+            assert_eq!(declared("overflow-clip-margin", css), None, "{css}");
+        }
+    }
+}

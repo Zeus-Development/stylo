@@ -226,6 +226,7 @@ apart from the packaging files.
 | `servo-contain-intrinsic-size-auto` | `stylo`: `style_adjuster.rs` (with its test), `servo/media_features.rs` (the test device) | Standard: CSSWG issue 8407 resolved that `content-visibility: auto` makes `contain-intrinsic-size` gain `auto` at computed-value time, so a skipped box keeps its last remembered size; upstream's style adjuster does this (`adjust_for_contain_intrinsic_size`) for its other build only, so in servo builds `contain-intrinsic-size: 10px` under `content-visibility: auto` computed to `10px`, not `auto 10px` (WPT `css/css-sizing/contain-intrinsic-size/auto-013.html`; Viper #6254). It runs in every build, with the same body | `stylo` `style_adjuster::servo_contain_intrinsic_size_auto_tests`; Viper's `viper-style` `cascade` `fork_patches::cv_auto_intrinsic::content_visibility_auto_adds_auto_to_contain_intrinsic_size` | Report pending (owner, own words) | Viper STYLE-CV-AUTO-INTRINSIC-AUTO-1 | 9 / 55 |
 | `initial-values-order` | `stylo`: `stylist.rs` (with its test) | Determinism: `Stylist::rebuild_initial_values_for_custom_properties` filled the registered custom properties' initial values in the iteration order of the script registry and of each origin's `@property` registrations, both precomputed-hash maps. Their order follows the names' hashes and each map's insertion history, so two rebuilds of the same registrations could list the initial values in another order. `CustomPropertiesMap`'s equality reads order, so every element whose map came from them read as changed: after Viper's `precomputed-hash-mix` changed the hashes, a page registering 30 properties (Viper #6246, heavy-weather) restyled 9 to 18 elements a load for nothing, and Viper's from-scratch check found 739 such differences a load with every value equal. The initial values are now built by name, script registrations first, as before | `viper-style::cascade fork_patches::initial_values_order::registered_initial_values_are_built_by_name` | Not offered: upstream's AI usage policy forbids LLM-written code and prose; report pending (owner, own words) | Viper STYLE-SCRATCH-CUSTOM-PROPS-1 | 11 / 26 |
 | `reset-struct-share` | `stylo`: `reset_struct_share.rs` (new, with its tests), `properties/cascade.rs`, `properties/properties.mako.rs`, `properties/data.py`, `stylist.rs`, `lib.rs` | Memory: a cascade gives a style its own copy of a reset struct as soon as it sets one of the struct's longhands (`StyleStructRef::mutate`), whatever the value, and the rule cache, keyed by the whole rule node, living for one traversal and refusing any style whose reset property takes `var()`, can't share them. So a universal reset rule (`*, ::before, ::after { box-sizing: border-box; border: 0 solid; margin: 0; padding: 0 }`) gave every distinct style its own position, box, border, padding, margin and outline structs, against tens of distinct values (Viper #5940: heavy-weather 2,061 KiB of those copies, 186 KiB by value; heavy-npr 2,385 against 191). When the embedder turns it on (`Stylist::set_reset_struct_share`), each shared reset struct a style owns at the cascade's end, after the adjuster, the rule cache's bookkeeping and the flags, is swapped for an equal `Arc`: the default style's, the parent's, or one a per-stylist table holds under the key of the declarations that set it. `PartialEq` decides every share; the key only finds candidates (at most four a key). The embedder prunes the values no style holds after each traversal. Off, nothing changes | `stylo` `reset_struct_share::tests`; Viper's `viper-style` `cascade` `fork_patches::reset_struct_share` (four tests, among them a block changed in place through the CSSOM) | Viper's own; no upstream report | Viper STYLE-RESET-STRUCT-SHARE-1 | 358 / 61 |
+| `overflow-clip-margin-negative` | `stylo`: `values/specified/box.rs`, `values/computed/box.rs`, `properties/declaration_block.rs` (its test) | Standard: the CSSWG resolved on 2025-01-30 (w3c/csswg-drafts#11355) to "allow negative lengths in overflow-clip-margin, with the obvious effect", tested by WPT's `css/css-overflow/parsing/overflow-clip-margin.html` (`-10px`, `content-box -10px`, `calc(-50px)`) and the reftests `overflow-clip-margin-016`/`017`; upstream kept the older `<visual-box> \|\| <length [0,∞]>`, so a negative declaration was dropped and the cascaded value stayed (Viper #6119 measured 120 by 120 where Chrome 158 gives 100 by 100). The specified and computed offset is a `<length>` of either sign; the visual box, the serialization and the animation are upstream's | `stylo` `overflow_clip_margin_negative_tests`; Viper's `viper-style` `cascade` `fork_patches::overflow_clip_margin_negative::a_negative_overflow_clip_margin_computes` | Viper's own; no upstream report | Viper STYLE-OVERFLOW-CLIP-MARGIN-NEGATIVE-1 | 16 / 31 |
 "Lines" counts added lines in the patched file, comments included, above
 and inside the test module. The `miri` proof is Viper's gate step `miri`, which runs
 `viper-style`'s API tests (selectors over Viper's DOM, through these thin
@@ -4195,6 +4196,38 @@ Problem, change, every spot, the Miri commands and the before/after results:
   gives every element its new value; a value no element uses leaves the
   table after the next restyle. Viper #5940's census before and after.
 - **Commands.** `cargo test -p stylo --features servo --lib reset_struct_share`.
+- **Upstream.** Not offered: upstream's AI usage policy forbids
+  LLM-written code and prose. Viper's own; no upstream report.
+
+## Patch `overflow-clip-margin-negative`
+
+- **Problem.** CSS Overflow 4's `overflow-clip-margin` took
+  `<visual-box> || <length [0,∞]>`. The CSSWG resolved on 2025-01-30
+  (w3c/csswg-drafts#11355) to "allow negative lengths in
+  overflow-clip-margin, with the obvious effect": the clip edge moves
+  inside the visual box. WPT's
+  `css/css-overflow/parsing/overflow-clip-margin.html` expects `-10px`,
+  `content-box -10px` and `calc(100px - 150px)` (as `calc(-50px)`) valid,
+  and `overflow-clip-margin-016`/`017` paint the inward edge. Upstream
+  parsed a `NonNegativeLength`, so a negative declaration was dropped and
+  the cascaded value stayed (Viper #6119: a box given `-10px` after `40px`
+  added 120 by 120 to its scroller, where Chrome 158 gives 100 by 100).
+- **Change.** The specified and computed offset is a `Length` instead of a
+  `NonNegativeLength`; the parse takes a length of either sign. The visual
+  box, the serialization (box first, a zero length dropped) and the
+  animation (by computed value) are upstream's.
+- **Spots.** `style/values/specified/box.rs` (`OverflowClipMargin`, its
+  `Parse`); `style/values/computed/box.rs` (`OverflowClipMargin`);
+  `style/properties/declaration_block.rs` (the test).
+- **Fork tests.** `overflow_clip_margin_negative_tests::overflow_clip_margin_takes_a_length_of_either_sign`:
+  WPT's valid cases, negative ones included, serialize as WPT expects, and
+  a percentage, a second length or `margin-box` is still refused.
+- **Viper proof.** `viper-style`'s `cascade`
+  `fork_patches::overflow_clip_margin_negative::a_negative_overflow_clip_margin_computes`
+  (the computed value of each visual box with a negative length), the
+  vendored parsing WPT, and viper-layout's and viper-raster's clip-margin
+  tests against Chrome 158 (Viper #6327).
+- **Commands.** `cargo test -p stylo --features servo --lib overflow_clip_margin_negative`.
 - **Upstream.** Not offered: upstream's AI usage policy forbids
   LLM-written code and prose. Viper's own; no upstream report.
 
