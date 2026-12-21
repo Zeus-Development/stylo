@@ -949,9 +949,16 @@ impl NoCalcLength {
         };
         let length = context.builder.effective_zoom.zoom(length.0 as f32);
 
-        let trunc_scaled =
-            ((length as f64 * factor as f64 / 100.).trunc() / AU_PER_PX as f64) as f32;
-        CSSPixelLength::new(crate::values::normalize(trunc_scaled))
+        // VIPER-PATCH(viewport-units-exact): servo builds keep the exact
+        // fraction of the viewport, as CSS Values 4 section 6.1.2 defines a
+        // viewport-percentage length and Chrome computes it (`2vw` of 1024px
+        // is 20.48px); Gecko's truncation to whole app units (1/60 px) gave
+        // 20.4667px and moved every box sized in these units.
+        #[cfg(feature = "servo")]
+        let scaled = (length as f64 * factor as f64 / 100. / AU_PER_PX as f64) as f32;
+        #[cfg(not(feature = "servo"))]
+        let scaled = ((length as f64 * factor as f64 / 100.).trunc() / AU_PER_PX as f64) as f32;
+        CSSPixelLength::new(crate::values::normalize(scaled))
     }
 
     /// Compute the container-relative length. Must only be called on a
@@ -2029,5 +2036,90 @@ impl Margin {
 impl Parse for Margin {
     fn parse(context: &ParserContext, input: &mut Parser) -> Result<Self, ParseError> {
         Self::parse_quirky(context, input, AllowQuirks::No)
+    }
+}
+
+// VIPER-PATCH(viewport-units-exact): the patch's fork test.
+#[cfg(all(test, feature = "servo"))]
+mod viewport_units_exact_tests {
+    use super::{LengthUnit, NoCalcLength};
+    use crate::context::QuirksMode;
+    use crate::device::servo::FontMetricsProvider;
+    use crate::device::Device;
+    use crate::font_metrics::FontMetrics;
+    use crate::media_queries::MediaType;
+    use crate::properties::style_structs::Font;
+    use crate::properties::ComputedValues;
+    use crate::queries::values::PrefersColorScheme;
+    use crate::servo::media_features::PointerCapabilities;
+    use crate::values::computed::font::GenericFontFamily;
+    use crate::values::computed::{CSSPixelLength, Context, Length, ToComputedValue};
+    use crate::values::specified::font::QueryFontMetricsFlags;
+    use euclid::{Scale, Size2D};
+
+    #[derive(Debug)]
+    struct NoMetrics;
+
+    impl FontMetricsProvider for NoMetrics {
+        fn query_font_metrics(
+            &self,
+            _: bool,
+            _: &Font,
+            _: CSSPixelLength,
+            _: QueryFontMetricsFlags,
+        ) -> FontMetrics {
+            FontMetrics::default()
+        }
+
+        fn base_size_for_generic(&self, _: GenericFontFamily) -> Length {
+            Length::new(16.)
+        }
+    }
+
+    /// `value` of `unit` computed in a `width` by `height` viewport, in px.
+    fn px(width: f32, height: f32, unit: LengthUnit, value: f32) -> f32 {
+        let device = Device::new(
+            MediaType::screen(),
+            QuirksMode::NoQuirks,
+            Size2D::new(width, height),
+            Size2D::new(width, height),
+            Scale::new(1.),
+            Box::new(NoMetrics),
+            ComputedValues::initial_values_with_font_override(Font::initial_values()),
+            PrefersColorScheme::Light,
+            PointerCapabilities::default(),
+            PointerCapabilities::default(),
+        );
+        let length = NoCalcLength::new(unit, value);
+        Context::for_media_query_evaluation(&device, QuirksMode::NoQuirks, |cx| {
+            length.to_computed_value(cx).px()
+        })
+    }
+
+    #[test]
+    fn viewport_units_compute_the_exact_fraction() {
+        use LengthUnit::*;
+        let cases = [
+            // (width, height, unit, value, px): Chrome 158's values (Viper #6429).
+            (1024., 768., Vw, 2., 20.48),
+            (1024., 768., Vh, 3.3, 25.344),
+            (1024., 768., Vw, 33.333, 341.32999),
+            (1024., 768., Vmin, 0.7, 5.376),
+            (1024., 768., Vmax, 3.3, 33.792),
+            (1024., 768., Svw, 2., 20.48),
+            (1024., 768., Lvh, 3.3, 25.344),
+            (1024., 768., Dvmin, 0.7, 5.376),
+            (1023., 767., Vw, 2., 20.46),
+            (1023., 767., Vh, 0.7, 5.369),
+            (390., 844., Vmax, 3.3, 27.852),
+            (1024., 768., Vw, 100., 1024.),
+        ];
+        for (width, height, unit, value, expected) in cases {
+            let got = px(width, height, unit, value);
+            assert!(
+                (got - expected).abs() <= expected * 1e-6,
+                "{value} {unit:?} in {width} x {height}: {got}"
+            );
+        }
     }
 }
