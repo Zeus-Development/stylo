@@ -105,7 +105,8 @@ STYLO-PIN-C adds `servo-scrollbars-margin-trim`, `servo-paged-media` and
 `registered-pseudo-elements` to `stylo`; Viper's STYLO-PIN-E adds
 `servo-math-display`, `servo-math-fonts`, `servo-preserve-spaces`,
 `servo-filter-url`, `text-spacing-trim-longhand` and `unknown-properties`
-to `stylo`.
+to `stylo`; Viper's STYLE-THREAD-CACHES-IDLE-1 retires
+`thread-cache-miri-root` for `thread-cache-release` (`stylo`).
 The other four directories equal the base commit's. V10b part 4a pins no new
 crate; on 2026-10-15 it checked the two crates it patches again, as above:
 the `.crate` SHA-256 of `selectors` 0.41.0 and `stylo` 0.22.0 still equals
@@ -130,7 +131,6 @@ apart from the packaging files.
 | `stylesheet-contents-arc` | `stylo`: `stylesheets/stylesheet.rs`, `stylist.rs` | Soundness: `CascadeData::collect_applicable_media_query_results_into` rebuilt a stylesheet's contents `Arc` with `Arc::from_raw_addrefed` from the `&StylesheetContents` of `StylesheetInDocument::contents`, undefined behaviour under both models whenever a stylist is flushed. `StylesheetInDocument` gains `contents_arc`, which servo's `Stylesheet` and `DocumentStyleSheet` answer with `Arc::borrow_arc`; the provided default keeps upstream's assumption for other implementors | `miri` | Candidate; draft to the owner first | Viper V10b part 1 | 43 / 0 |
 | `rule-tree-raw-box` | `stylo`: `rule_tree/unsafe_box.rs`, `rule_tree/core.rs` | Soundness: the rule tree's `UnsafeBox` wrapped `ManuallyDrop<Box<T>>` and was copied with `ptr::read`, and `RuleNode::push_on_free_list` stored a pointer cast from `&RuleNode` that `swap_free_list_and_gc` later freed with `Box::from_raw`: undefined behaviour under both models. `UnsafeBox` now holds the pointer from `Box::into_raw`, and the free list stores that pointer | `miri` | Candidate; draft to the owner first | Viper V10b part 1 | 46 / 52 |
 | `has-subtree-iterative` | `selectors`: `matching.rs` | Robustness and Chrome match: `matches_relative_selector_subtree`, the `:has()` subtree search, called itself once per tree level, so `:has()` on a document tens of thousands of levels deep overflowed the stack and aborted the process (`html:has(span)` at depth 50,000), where Chrome 154 answers; the walk is now iterative with the same order, selector flags and early return | `viper-style::api deep_trees_are_walked_without_recursion` | Candidate; draft to the owner first | Viper V10b part 1 | 31 / 0 |
-| `thread-cache-miri-root` | `stylo`: `bloom.rs`, `sharing/mod.rs` | Test tooling: Stylo leaks its bloom-filter and style-sharing thread-local caches by design, once per thread that styles, and Miri's leak check reported them whenever a test thread that restyled exited, so a Miri run that restyles needed `-Zmiri-ignore-leaks`, which hides every other leak too. Under `cfg(miri)` only, each of the two allocations is registered with Miri as a static root (`miri_static_root`) when it is made: this exempts exactly those two allocations from Miri's leak report and nothing else. What is leaked, and when, is unchanged, and builds outside Miri are upstream's code | `miri` (Viper's restyling library tests pass Miri's leak check) | Candidate; draft to the owner first | Viper V10b part 1 | 24 / 0 |
 | `matches-simple-selector-inline` | `selectors`: `matching.rs` | Performance: `matches_simple_selector` is `#[inline(always)]`. It has two callers, the loops over a compound's simple selectors in `matches_compound_selector` (selector matching) and in `matches_compound_selector_from` (Stylo's invalidation). The optimizer merges it into its caller only while one of the two is reachable for an element type; once an embedder uses both (Viper's incremental restyle makes the invalidation reachable for its element), the function stays out of line and every simple selector costs a call: measured against Viper's build before on a Linux bench host, `querySelectorAll` of 20 selectors over 10,000 elements ran 3.86% more instructions and took 1.034 to 1.037 times as long, and a restyle from scratch of 10,000 elements with 50 rules ran 2.85% more and took 1.033. With the attribute the function is part of both callers again: the queries run 1.58% fewer instructions than before the invalidation was reachable and take 0.990 to 0.994, the restyle runs the same instructions within 0.02% and takes 1.007 to 1.022 (40 pairs each, two builds). An `#[inline]` hint is not enough (the build is unchanged). No behaviour changes | `viper-style::selector_goldens selector_suite_matches_chrome_goldens` (behaviour kept); the paired measurement in Viper's `viper-style` README (the effect) | Candidate; draft to the owner first | Viper V10b part 3 | 8 / 0 |
 | `selectors-compound-is-alias` | `selectors`: `parser.rs` | Chrome match: a `Parser` hook, `parse_compound_is_alias`, names an alias of `:is()` whose argument is a non-empty, non-forgiving, comma-separated list of compound selectors, as Chrome 154's legacy `:-webkit-any()` takes (Viper's selector goldens `names-webkit-any-list`, `names-webkit-any-complex`, `names-webkit-any-empty`, `names-webkit-any-invalid-item`, `names-webkit-any-in-not`); the existing `is_is_alias` parses the forgiving complex-selector list of `:is()` instead, and upstream has no `:-webkit-any()` | `viper-style::api fork_patches::compound_is_alias_parses_webkit_any` | Candidate; draft to the owner first | Viper V10b part 4a | 45 / 39 |
 | `chrome-dom-api-pseudos` | `stylo`: `servo/selector_parser.rs` | Chrome match: three variants for the names Chrome 154's DOM selector APIs accept and servo's parser refuses, which servo's parser builds only for an embedder's `SelectorNames` (`selector-names-hook`; from Viper V10b-4c1 to STY-FORK-3b the retired `chrome-selector-names` built them without a hook): `NonTSPseudoClass::Dir` (the `:dir()` identifier as written), `NonTSPseudoClass::Unmatched` (any other such pseudo-class, holding its serialization) and `PseudoElement::Unmatched`, appended last (`PSEUDO_COUNT` follows it; it serializes as `::-internal-unmatched`, cascades lazily and accepts user-action pseudo-classes after it; since `selector-names-hook` it holds its name, from which what may follow it is decided). Neither pseudo-class has element state | `viper-style::api fork_patches::chrome_dom_api_pseudos_parse_and_match_nothing` | Chrome-specific; not offered | Viper V10b part 4a | 35 / 42 |
@@ -227,6 +227,7 @@ apart from the packaging files.
 | `initial-values-order` | `stylo`: `stylist.rs` (with its test) | Determinism: `Stylist::rebuild_initial_values_for_custom_properties` filled the registered custom properties' initial values in the iteration order of the script registry and of each origin's `@property` registrations, both precomputed-hash maps. Their order follows the names' hashes and each map's insertion history, so two rebuilds of the same registrations could list the initial values in another order. `CustomPropertiesMap`'s equality reads order, so every element whose map came from them read as changed: after Viper's `precomputed-hash-mix` changed the hashes, a page registering 30 properties (Viper #6246, heavy-weather) restyled 9 to 18 elements a load for nothing, and Viper's from-scratch check found 739 such differences a load with every value equal. The initial values are now built by name, script registrations first, as before | `viper-style::cascade fork_patches::initial_values_order::registered_initial_values_are_built_by_name` | Not offered: upstream's AI usage policy forbids LLM-written code and prose; report pending (owner, own words) | Viper STYLE-SCRATCH-CUSTOM-PROPS-1 | 11 / 26 |
 | `reset-struct-share` | `stylo`: `reset_struct_share.rs` (new, with its tests), `properties/cascade.rs`, `properties/properties.mako.rs`, `properties/data.py`, `stylist.rs`, `lib.rs` | Memory: a cascade gives a style its own copy of a reset struct as soon as it sets one of the struct's longhands (`StyleStructRef::mutate`), whatever the value, and the rule cache, keyed by the whole rule node, living for one traversal and refusing any style whose reset property takes `var()`, can't share them. So a universal reset rule (`*, ::before, ::after { box-sizing: border-box; border: 0 solid; margin: 0; padding: 0 }`) gave every distinct style its own position, box, border, padding, margin and outline structs, against tens of distinct values (Viper #5940: heavy-weather 2,061 KiB of those copies, 186 KiB by value; heavy-npr 2,385 against 191). When the embedder turns it on (`Stylist::set_reset_struct_share`), each shared reset struct a style owns at the cascade's end, after the adjuster, the rule cache's bookkeeping and the flags, is swapped for an equal `Arc`: the default style's, the parent's, or one a per-stylist table holds under the key of the declarations that set it. `PartialEq` decides every share; the key only finds candidates (at most four a key). The embedder prunes the values no style holds after each traversal. Off, nothing changes | `stylo` `reset_struct_share::tests`; Viper's `viper-style` `cascade` `fork_patches::reset_struct_share` (four tests, among them a block changed in place through the CSSOM) | Viper's own; no upstream report | Viper STYLE-RESET-STRUCT-SHARE-1 | 358 / 61 |
 | `overflow-clip-margin-negative` | `stylo`: `values/specified/box.rs`, `values/computed/box.rs`, `properties/declaration_block.rs` (its test) | Standard: the CSSWG resolved on 2025-01-30 (w3c/csswg-drafts#11355) to "allow negative lengths in overflow-clip-margin, with the obvious effect", tested by WPT's `css/css-overflow/parsing/overflow-clip-margin.html` (`-10px`, `content-box -10px`, `calc(-50px)`) and the reftests `overflow-clip-margin-016`/`017`; upstream kept the older `<visual-box> \|\| <length [0,∞]>`, so a negative declaration was dropped and the cascaded value stayed (Viper #6119 measured 120 by 120 where Chrome 158 gives 100 by 100). The specified and computed offset is a `<length>` of either sign; the visual box, the serialization and the animation are upstream's | `stylo` `overflow_clip_margin_negative_tests`; Viper's `viper-style` `cascade` `fork_patches::overflow_clip_margin_negative::a_negative_overflow_clip_margin_computes` | Viper's own; no upstream report | Viper STYLE-OVERFLOW-CLIP-MARGIN-NEGATIVE-1 | 16 / 31 |
+| `thread-cache-release` | `stylo`: `thread_cache.rs` (new, with its tests), `bloom.rs`, `sharing/mod.rs`, `lib.rs` | Memory: upstream leaks its bloom filter and style-sharing cache (`Box::leak` behind a thread-local `&'static`), 34.2 KiB a thread, once per thread that styles, because a thread pool's workers may not run thread-local destructors. An embedder that styles on many threads holds them all while idle (Viper #6300: 15 to 17 threads on the heavy pages, 0.4 to 0.6 MiB), and the caches of every thread that exits stay leaked (17 retired frame threads on one page, 582 KiB; about 28 KiB per navigation). Each thread's two caches sit in slots its thread-local holds and a process registry holds weakly: a take moves the cache out (making it when the slot is empty) and its guard puts it back, the thread's exit frees them, and `thread_cache::release_idle` frees from any thread every cache no traversal holds. A second take on one thread makes its own cache instead of panicking. Replaces `thread-cache-miri-root` (section "Retired patches"): nothing is leaked, so Miri's leak check needs no exemption | `stylo` `thread_cache::tests`; Viper's `viper-style` `cascade` `fork_patches::thread_cache_release` and the gate step `miri` | Viper's own; no upstream report | Viper STYLE-THREAD-CACHES-IDLE-1 | 160 / 67 |
 "Lines" counts added lines in the patched file, comments included, above
 and inside the test module. The `miri` proof is Viper's gate step `miri`, which runs
 `viper-style`'s API tests (selectors over Viper's DOM, through these thin
@@ -601,32 +602,6 @@ Problem, change, every spot, the Miri commands and the before/after results:
 - **Commands.** `cargo test -p selectors`.
 - **Upstream.** Generic, so a candidate; a draft goes to the Viper owner
   first.
-
-## Patch `thread-cache-miri-root`
-
-- **Problem.** `BLOOM_KEY` (`style/bloom.rs`) and `SHARING_CACHE_KEY`
-  (`style/sharing/mod.rs`) are thread-local `&'static` caches made with
-  `Box::leak`: leaked on purpose, once per thread that styles, because
-  thread-local destructors may not run on worker threads and the caches
-  are borrowed for `'static`. Miri's leak check reports the two
-  allocations of every test thread that restyled once that thread exits,
-  so the run fails unless `-Zmiri-ignore-leaks` turns the whole check off.
-- **Change.** Both caches are made by `leak_thread_cache`, which leaks as
-  before and, under `cfg(miri)` only, passes the allocation to Miri's
-  `miri_static_root`, so Miri treats it like memory a static holds. The
-  exemption covers exactly these two allocations (one of each per thread
-  that styles): every other leak, in Stylo or in Viper, is still reported,
-  and the leak itself is not changed. Outside Miri the code is the same as
-  upstream's.
-- **Spots.** `style/bloom.rs`: `BLOOM_KEY` and the new
-  `leak_thread_cache`; `style/sharing/mod.rs`: `SHARING_CACHE_KEY`.
-- **Fork tests.** None: the caches are filled by a traversal. All 14
-  `stylo` library tests pass.
-- **Viper proof.** `miri`: Viper's restyling library tests run under both
-  models with Miri's leak check on; without the patch each run fails with
-  4 leaked allocations (two per restyling test thread).
-- **Commands.** `cargo test -p stylo --lib`.
-- **Upstream.** A candidate for test tooling; draft to the owner first.
 
 ## Patch `matches-simple-selector-inline`
 
@@ -4231,6 +4206,52 @@ Problem, change, every spot, the Miri commands and the before/after results:
 - **Upstream.** Not offered: upstream's AI usage policy forbids
   LLM-written code and prose. Viper's own; no upstream report.
 
+## Patch `thread-cache-release`
+
+- **Problem.** `BLOOM_KEY` (`style/bloom.rs`) and `SHARING_CACHE_KEY`
+  (`style/sharing/mod.rs`) were thread-local `&'static` caches made with
+  `Box::leak`: one bloom filter (4,104 bytes) and one style-sharing cache
+  (30,920 bytes, 8 depths of 32 candidates) per thread that ever styled,
+  leaked on purpose because a thread pool's workers may not run
+  thread-local destructors. Viper styles on each agent's own thread. At
+  `load` + 10 s, 15 to 17 such threads held 513 to 582 KiB on its heavy
+  pages; a release gave back 412 to 480 KiB of PSS. On heavy-weather, 17 frame
+  threads that retired during the load left 582 KiB leaked for the
+  process's life (Viper #6300's step 0, its #5997 heaptrack owner).
+- **Change.** `style/thread_cache.rs`: a `Slot<T>` (a mutex around an
+  optional boxed cache) per thread and cache, which the thread-local holds
+  strongly and a process registry weakly. `Slot::take` moves the cache
+  out, making it when the slot is empty, into a `ThreadCache<T>` guard
+  that derefs to it and puts it back when dropped; `StyleBloom` and
+  `StyleSharingCache` hold that guard instead of an `AtomicRefMut<'static>`
+  and empty the cache before it goes back, as before. A thread's exit drops
+  its slots and their caches. `release_idle()`, from any thread, frees
+  every cache in a slot, so never one a traversal holds, and drops the
+  registry entries of exited threads (registration drops them too, so the
+  registry holds at most one entry per live thread and cache). Freeing a
+  sharing cache on another thread is sound: it is `Send`, and it is empty
+  in its slot, so no element handle in it is dereferenced on drop. A
+  second take on one thread while one is held makes its own cache (upstream
+  panicked); the last one back stays.
+- **Spots.** `style/thread_cache.rs` (new, with its tests);
+  `style/bloom.rs` (`BLOOM_KEY`, `StyleBloom::filter`, `StyleBloom::new`;
+  `leak_thread_cache` is gone); `style/sharing/mod.rs`
+  (`SHARING_CACHE_KEY`, `StyleSharingCache::cache_typeless`,
+  `StyleSharingCache::new`); `style/lib.rs` (the module).
+- **Fork tests.** `thread_cache::tests`: a released cache is made again
+  and a held one is kept; a thread's exit frees its slot and the next walk
+  drops its registry entry; a second take on one thread makes its own
+  cache.
+- **Viper proof.** `viper-style`'s `cascade`
+  `fork_patches::thread_cache_release` (a restyle after a release gives
+  the styles a fresh document gets; a styling thread's exit leaves no
+  registry entry), Viper's gate step `miri` with Miri's leak check on and
+  no static-root exemption, and Viper #6300's PSS, restyle-cost and
+  heaptrack evidence.
+- **Commands.** `cargo test -p stylo --features servo --lib thread_cache`.
+- **Upstream.** Not offered: upstream's AI usage policy forbids
+  LLM-written code and prose. Viper's own; no upstream report.
+
 ## Retired patches
 
 Patches that left this branch. Their code is gone from the branch head;
@@ -4244,6 +4265,7 @@ the commits that carried them stay, as every pinned commit does.
 | `chrome-after-pseudo-element` | STY-FORK-3b | Its `stylo` half hard-coded Chrome 154's table of what may follow each pseudo-element as servo's answer without a hook; its generic `selectors` half stays | `592db556` | `selectors-after-pseudo-element-hook` (the two `Parser` hooks) and `selector-names-hook` (`valid_after`) |
 | `var-parse-memo` | STYLE-TRAVERSAL-COST-1 (its revert, Viper #6123) | Its memo was emptied at each traversal's start, so up to 4,096 parsed outcomes and the URL data they hold stayed resident between traversals: Viper's article capture PSS rose about 1 MiB after the move (Viper #5963's merge round); a re-land empties it at each traversal's end | `b9f9097c` | none yet |
 | `custom-map-reuse` | STYLE-TRAVERSAL-COST-1 (its revert, Viper #6123) | Reverted with `var-parse-memo`, as the one fork move it came in | `b9f9097c` | none yet |
+| `thread-cache-miri-root` | STYLE-THREAD-CACHES-IDLE-1 | It registered the two leaked per-thread caches with Miri as static roots so that Miri's leak check passed; `thread-cache-release` frees them (at a thread's exit and at an embedder's idle release), so nothing is left to exempt | `561ec6ba` | `thread-cache-release` |
 
 ## Rebase procedure (fork side)
 

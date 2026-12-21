@@ -74,7 +74,7 @@ use crate::selector_map::RelevantAttributes;
 use crate::style_resolver::{PrimaryStyle, ResolvedElementStyles};
 use crate::stylist::Stylist;
 use crate::values::AtomIdent;
-use atomic_refcell::{AtomicRefCell, AtomicRefMut};
+use crate::thread_cache::{Slot, ThreadCache};
 use selectors::matching::{NeedsSelectorFlags, SelectorCaches, VisitedHandlingMode};
 use smallbitvec::SmallBitVec;
 use smallvec::SmallVec;
@@ -551,10 +551,10 @@ type SharingCache<E> = SharingCacheBase<StyleSharingCandidate<E>>;
 type TypelessSharingCache = SharingCacheBase<StyleSharingCandidate<usize>>;
 
 thread_local! {
-    // See the comment on bloom.rs about why do we leak this.
-    // VIPER-PATCH(thread-cache-miri-root): leaked through `leak_thread_cache`.
-    static SHARING_CACHE_KEY: &'static AtomicRefCell<[TypelessSharingCache; SHARING_MAX_LEVELS]> =
-        crate::bloom::leak_thread_cache();
+    // VIPER-PATCH(thread-cache-release): a slot of `crate::thread_cache`
+    // instead of a leaked `&'static` (see `BLOOM_KEY` in bloom.rs).
+    static SHARING_CACHE_KEY: std::sync::Arc<Slot<[TypelessSharingCache; SHARING_MAX_LEVELS]>> =
+        Slot::registered();
 }
 
 /// A set of LRU caches of the last few nodes seen, one per DOM depth, so that we can try to
@@ -569,7 +569,9 @@ thread_local! {
 pub struct StyleSharingCache<E: TElement> {
     /// The per-depth LRU caches, with the type cast away to allow persisting the allocation across
     /// traversals.
-    cache_typeless: AtomicRefMut<'static, [TypelessSharingCache; SHARING_MAX_LEVELS]>,
+    // VIPER-PATCH(thread-cache-release): taken from the thread's slot, and
+    // back there when dropped (emptied first, by `Drop`).
+    cache_typeless: ThreadCache<[TypelessSharingCache; SHARING_MAX_LEVELS]>,
     /// Bind this structure to the lifetime of E, since that's what we effectively store.
     marker: PhantomData<SendElement<E>>,
 }
@@ -608,7 +610,7 @@ impl<E: TElement> StyleSharingCache<E> {
             mem::align_of::<SharingCache<E>>(),
             mem::align_of::<TypelessSharingCache>()
         );
-        let cache = SHARING_CACHE_KEY.with(|c| c.borrow_mut());
+        let cache = SHARING_CACHE_KEY.with(Slot::take);
         debug_assert!(cache.iter().all(|c| c.is_empty()));
         StyleSharingCache {
             cache_typeless: cache,
