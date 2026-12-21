@@ -664,6 +664,14 @@ pub struct Animation {
     /// Whether script cancelled this CSS animation: it gives no value, and
     /// its entry of `animation-name` does not start it again while it stays.
     pub script_cancelled: bool,
+
+    // VIPER-PATCH(keyframe-extrapolation)
+    /// The transformed progress (Web Animations 1 section 4.9), a keyframe
+    /// offset, the embedder gives a paused animation that has a value and
+    /// whose easing took it outside `[0, 1]`, which
+    /// [`AnimationState::Paused`] holds at the nearer end: its values
+    /// extrapolate the first or last keyframe interval (section 5.3.4).
+    pub extrapolated_progress: Option<f64>,
 }
 
 impl Animation {
@@ -720,6 +728,8 @@ impl Animation {
             underlying_values: Box::new([]),
             script: Some(script.id),
             script_cancelled: false,
+            // VIPER-PATCH(keyframe-extrapolation)
+            extrapolated_progress: None,
         };
         // VIPER-PATCH(animation-zero-duration)
         animation.iterate_by(progress_at(now, animation.started_at, script.duration));
@@ -899,6 +909,8 @@ impl Animation {
         let old_direction = self.current_direction;
         let old_state = self.state.clone();
         let old_iteration_state = self.iteration_state.clone();
+        // VIPER-PATCH(keyframe-extrapolation)
+        let old_extrapolated = self.extrapolated_progress;
 
         *self = other.clone();
         self.current_direction = old_direction;
@@ -987,7 +999,11 @@ impl Animation {
                         now - (self.duration * progress)
                     };
                 },
-                (&mut Paused(ref mut new), &Paused(old)) => *new = old,
+                (&mut Paused(ref mut new), &Paused(old)) => {
+                    *new = old;
+                    // VIPER-PATCH(keyframe-extrapolation)
+                    self.extrapolated_progress = old_extrapolated;
+                },
                 (&mut Paused(ref mut progress), &Running) => {
                     // VIPER-PATCH(animation-zero-duration)
                     *progress = paused_at(now, old_started_at, old_duration)
@@ -1023,6 +1039,12 @@ impl Animation {
             AnimationState::Paused(progress) => self.paused_progress(progress),
             AnimationState::Canceled => return,
         };
+
+        // VIPER-PATCH(keyframe-extrapolation): the embedder gives it only to
+        // an effect with a value (its fill decided).
+        if let (Some(progress), AnimationState::Paused(_)) = (self.extrapolated_progress, &self.state) {
+            return self.extrapolate(progress, map);
+        }
 
         if progress < 0.
             && self.fill_mode != AnimationFillMode::Backwards
@@ -1185,6 +1207,45 @@ impl Animation {
             };
 
             let value = animation.calculate_value(progress_between_keyframes);
+            map.insert(value.id().to_owned(), value);
+        }
+    }
+}
+
+impl Animation {
+    // VIPER-PATCH(keyframe-extrapolation)
+    /// Fills `map` at the transformed progress `progress` outside `[0, 1]`
+    /// (Web Animations 1 section 5.3.4): each property's first keyframe
+    /// interval before 0, or its last past 1, interpolated past its end
+    /// with its start keyframe's easing. The transformed progress is a
+    /// keyframe offset whatever the iteration's direction.
+    fn extrapolate(&self, progress: f64, map: &mut AnimationValueMap) {
+        let last = self.computed_steps.len() - 1;
+        let (step, direction) = if progress < 0. {
+            (0, Direction::Forward)
+        } else {
+            (last - 1, Direction::Backward)
+        };
+        for property_index in 0..self.number_of_animating_properties {
+            let interval = |index| {
+                self.next_relevant_keyframe_for_property_in_direction(
+                    property_index,
+                    index,
+                    direction,
+                    map,
+                )
+            };
+            let (Some(from), Some(to)) = (interval(step), interval(step + 1)) else {
+                continue;
+            };
+            let span = to.start_percentage - from.start_percentage;
+            let animation = PropertyAnimation {
+                from: from.value,
+                to: to.value,
+                timing_function: from.timing_function.clone(),
+                duration: span * self.duration,
+            };
+            let value = animation.calculate_value((progress - from.start_percentage) / span);
             map.insert(value.id().to_owned(), value);
         }
     }
@@ -2259,6 +2320,8 @@ pub fn maybe_start_animations<E>(
             // VIPER-PATCH(script-animations)
             script: None,
             script_cancelled: false,
+            // VIPER-PATCH(keyframe-extrapolation)
+            extrapolated_progress: None,
         };
 
         // If we started with a negative delay, make sure we iterate the animation if
@@ -2316,7 +2379,8 @@ mod underlying_value_tests {
         set
     }
 
-    fn step(start_percentage: f64, value: AnimationValueOrReference) -> ComputedKeyframe {
+    // VIPER-PATCH(keyframe-extrapolation): for `keyframe_extrapolation_tests`.
+    pub(super) fn step(start_percentage: f64, value: AnimationValueOrReference) -> ComputedKeyframe {
         ComputedKeyframe {
             timing_function: TimingFunction::Keyword(TimingKeyword::Linear),
             start_percentage,
@@ -2326,7 +2390,8 @@ mod underlying_value_tests {
 
     /// A 100 ms linear animation of `opacity` over `steps`, the element's
     /// own opacity being `underlying`.
-    fn animation(steps: Vec<ComputedKeyframe>, underlying: f32) -> Animation {
+    // VIPER-PATCH(keyframe-extrapolation): for `keyframe_extrapolation_tests`.
+    pub(super) fn animation(steps: Vec<ComputedKeyframe>, underlying: f32) -> Animation {
         Animation {
             name: Atom::from("fade"),
             name_index: 0,
@@ -2347,15 +2412,19 @@ mod underlying_value_tests {
             // VIPER-PATCH(script-animations)
             script: None,
             script_cancelled: false,
+            // VIPER-PATCH(keyframe-extrapolation)
+            extrapolated_progress: None,
         }
     }
 
-    fn value(opacity: f32) -> AnimationValueOrReference {
+    // VIPER-PATCH(keyframe-extrapolation): for `keyframe_extrapolation_tests`.
+    pub(super) fn value(opacity: f32) -> AnimationValueOrReference {
         AnimationValueOrReference::AnimationValue(AnimationValue::Opacity(opacity))
     }
 
     /// The opacity `animation` gives at `now`, over `map`'s earlier results.
-    fn sample(animation: &Animation, now: f64, mut map: AnimationValueMap) -> f32 {
+    // VIPER-PATCH(keyframe-extrapolation): for `keyframe_extrapolation_tests`.
+    pub(super) fn sample(animation: &Animation, now: f64, mut map: AnimationValueMap) -> f32 {
         animation.get_property_declaration_at_time(now, &mut map);
         match map.get(&OwnedPropertyDeclarationId::Longhand(LonghandId::Opacity)) {
             Some(AnimationValue::Opacity(opacity)) => *opacity,
@@ -2611,6 +2680,71 @@ mod zero_duration_tests {
 }
 
 // VIPER-PATCH(property-animation-timing-function)
+// VIPER-PATCH(keyframe-extrapolation)
+#[cfg(test)]
+mod keyframe_extrapolation_tests {
+    //! A paused animation given a transformed progress outside `[0, 1]`
+    //! extrapolates its first or last keyframe interval (Web Animations 1
+    //! section 5.3.4).
+
+    use super::underlying_value_tests::{animation, sample, step, value};
+    use super::*;
+
+    /// Opacity 1 at 0, 0.6 at 0.5 (or not declared there) and 0 at 1,
+    /// paused at the end nearer `progress`, with no fill.
+    fn paused_at(progress: f64, middle: AnimationValueOrReference) -> Animation {
+        let mut animation = animation(
+            vec![step(0., value(1.)), step(0.5, middle), step(1., value(0.))],
+            1.,
+        );
+        animation.state = AnimationState::Paused(progress.clamp(0., 1.));
+        animation.extrapolated_progress = Some(progress);
+        animation
+    }
+
+    fn close(actual: f32, expected: f32) {
+        assert!((actual - expected).abs() < 1e-5, "{actual} is not {expected}");
+    }
+
+    #[test]
+    fn the_first_interval_extrapolates_before_0_and_the_last_past_1() {
+        // From 1 to 0.6 over [0, 0.5], half an interval before 0.
+        close(sample(&paused_at(-0.25, value(0.6)), 0., Default::default()), 1.2);
+        // From 0.6 to 0 over [0.5, 1], an interval past 1.
+        close(sample(&paused_at(1.5, value(0.6)), 0., Default::default()), -0.6);
+    }
+
+    #[test]
+    fn a_property_not_declared_next_to_the_end_extrapolates_its_own_interval() {
+        let middle = || {
+            AnimationValueOrReference::NotDefinedHere(PropertyDeclarationOffsets {
+                preceding_declaration: 0,
+                following_declaration: 2,
+            })
+        };
+        // From 1 to 0 over [0, 1].
+        close(sample(&paused_at(-0.5, middle()), 0., Default::default()), 1.5);
+        close(sample(&paused_at(1.25, middle()), 0., Default::default()), -0.25);
+    }
+
+    #[test]
+    fn without_an_extrapolated_progress_the_ends_hold() {
+        let mut animation = paused_at(1.5, value(0.6));
+        animation.extrapolated_progress = None;
+        animation.fill_mode = AnimationFillMode::Forwards;
+        close(sample(&animation, 0., Default::default()), 0.);
+    }
+
+    #[test]
+    fn a_change_from_style_keeps_it_while_paused() {
+        let mut animation = paused_at(1.5, value(0.6));
+        let mut from_style = animation.clone();
+        from_style.extrapolated_progress = None;
+        animation.update_from_other(&from_style, 0.);
+        assert_eq!(animation.extrapolated_progress, Some(1.5));
+    }
+}
+
 #[cfg(test)]
 mod timing_function_tests {
     use super::*;
