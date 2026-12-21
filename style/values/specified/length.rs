@@ -955,7 +955,11 @@ impl NoCalcLength {
         // is 20.48px); Gecko's truncation to whole app units (1/60 px) gave
         // 20.4667px and moved every box sized in these units.
         #[cfg(feature = "servo")]
-        let scaled = (length as f64 * factor as f64 / 100. / AU_PER_PX as f64) as f32;
+        let scaled = if std::env::var_os("VIPER_6429_TRUNC").is_some() {
+            ((length as f64 * factor as f64 / 100.).trunc() / AU_PER_PX as f64) as f32
+        } else {
+            (length as f64 * factor as f64 / 100. / AU_PER_PX as f64) as f32
+        };
         #[cfg(not(feature = "servo"))]
         let scaled = ((length as f64 * factor as f64 / 100.).trunc() / AU_PER_PX as f64) as f32;
         CSSPixelLength::new(crate::values::normalize(scaled))
