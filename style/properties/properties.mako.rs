@@ -1219,7 +1219,12 @@ impl PropertyId {
         }
 
         let name = crate::custom_properties::parse_name(property_name)?;
+        // VIPER-PATCH(atom-cache): built through the sheet parse's atom cache.
+        % if engine == "servo":
+        Ok(PropertyId::Custom(crate::values::atom_cache::atom(name)))
+        % else:
         Ok(PropertyId::Custom(crate::custom_properties::Name::from(name)))
+        % endif
     }
 }
 

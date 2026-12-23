@@ -500,6 +500,10 @@ impl Stylesheet {
         // VIPER-PATCH(stylesheet-parse-options): the embedder's options.
         parse_options: ParseOptions,
     ) -> (Namespaces, Vec<CssRule>, Option<String>, Option<String>) {
+        // VIPER-PATCH(atom-cache): the sheet's atoms come through the
+        // thread's atom cache, cleared when the parse ends.
+        #[cfg(feature = "servo")]
+        let _atoms = crate::values::atom_cache::Scope::enter();
         let mut input = Parser::new(css);
 
         let mut context = ParserContext::new(

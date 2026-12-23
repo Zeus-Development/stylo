@@ -229,6 +229,7 @@ apart from the packaging files.
 | `overflow-clip-margin-negative` | `stylo`: `values/specified/box.rs`, `values/computed/box.rs`, `properties/declaration_block.rs` (its test) | Standard: the CSSWG resolved on 2025-01-30 (w3c/csswg-drafts#11355) to "allow negative lengths in overflow-clip-margin, with the obvious effect", tested by WPT's `css/css-overflow/parsing/overflow-clip-margin.html` (`-10px`, `content-box -10px`, `calc(-50px)`) and the reftests `overflow-clip-margin-016`/`017`; upstream kept the older `<visual-box> \|\| <length [0,∞]>`, so a negative declaration was dropped and the cascaded value stayed (Viper #6119 measured 120 by 120 where Chrome 158 gives 100 by 100). The specified and computed offset is a `<length>` of either sign; the visual box, the serialization and the animation are upstream's | `stylo` `overflow_clip_margin_negative_tests`; Viper's `viper-style` `cascade` `fork_patches::overflow_clip_margin_negative::a_negative_overflow_clip_margin_computes` | Viper's own; no upstream report | Viper STYLE-OVERFLOW-CLIP-MARGIN-NEGATIVE-1 | 16 / 31 |
 | `keyframe-extrapolation` | `stylo`: `servo/animation.rs` (with its tests) | Standard: Web Animations 1 section 5.3.4 samples a keyframe effect at its transformed progress, which an easing such as `cubic-bezier(0, 1.83, 1, 1.83)` takes outside `[0, 1]`: before 0 the first keyframe interval and past 1 the last one extrapolate. Viper applies an effect's easing (`Element.animate()`) itself and wrote the result as the paused progress, which the sampler clamps to the end keyframe past 1 and fills (or drops) below 0, so `contain-intrinsic-size` from `20px 40px` to `30px 50px` at 1.5 read `30px 50px`, not `35px 55px` (WPT `css/css-sizing/contain-intrinsic-size/animation/contain-intrinsic-size-interpolation.html`, `css/css-viewport/animations/zoom-interpolation.html`; Viper #6347). CSS Animations already extrapolate, through a keyframe's timing function. `Animation::extrapolated_progress`, which the embedder sets on a paused animation that has a value, takes the sampler to that interval, each property's own, interpolated past its end with its start keyframe's easing; every type's `Animate` decides its value, as for CSS Animations | `stylo` `servo::animation::keyframe_extrapolation_tests`; Viper's `viper-style` `animation::script::tests::an_overshooting_easing_extrapolates_the_keyframes` | Not offered: upstream's AI usage policy forbids LLM-written code and prose; Viper's own, no upstream report | Viper WEB-ANIMATIONS-KEYFRAME-EXTRAPOLATION-1 | 63 / 85 |
 | `thread-cache-release` | `stylo`: `thread_cache.rs` (new, with its tests), `bloom.rs`, `sharing/mod.rs`, `lib.rs` | Memory: upstream leaks its bloom filter and style-sharing cache (`Box::leak` behind a thread-local `&'static`), 34.2 KiB a thread, once per thread that styles, because a thread pool's workers may not run thread-local destructors. An embedder that styles on many threads holds them all while idle (Viper #6300: 15 to 17 threads on the heavy pages, 0.4 to 0.6 MiB), and the caches of every thread that exits stay leaked (17 retired frame threads on one page, 582 KiB; about 28 KiB per navigation). Each thread's two caches sit in slots its thread-local holds and a process registry holds weakly: a take moves the cache out (making it when the slot is empty) and its guard puts it back, the thread's exit frees them, and `thread_cache::release_idle` frees from any thread every cache no traversal holds. A second take on one thread makes its own cache instead of panicking. Replaces `thread-cache-miri-root` (section "Retired patches"): nothing is leaked, so Miri's leak check needs no exemption | `stylo` `thread_cache::tests`; Viper's `viper-style` `cascade` `fork_patches::thread_cache_release` and the gate step `miri` | Viper's own; no upstream report | Viper STYLE-THREAD-CACHES-IDLE-1 | 160 / 67 |
+| `atom-cache` | `stylo`: `values/atom_cache.rs` (new, with its tests), `values/mod.rs`, `stylesheets/stylesheet.rs`, `properties/properties.mako.rs`, `custom_properties.rs` | Speed: `string_cache`'s `Atom::from(&str)` hashes the whole name with phf's SipHash and takes the process-wide dynamic set's lock for every class, id, tag and custom property name a sheet holds; that is 5.9 to 10.3% of the sheet parse on Viper's measured pages (Viper #5771, C1 step 0). While a sheet is parsed, each thread keeps the atoms it built in 512 direct-mapped slots (a cheap hash of the name, checked against the atom's own text), for the default set and local names; a hit returns the atom `string_cache` would build, so a sheet's contents are unchanged. The slots a sheet's parse filled are cleared, and their atoms dropped, when its outermost parse ends, so no name outlives the parse in the cache and nothing crosses sessions; outside a sheet's parse atoms are built as upstream builds them | `stylo` `values::atom_cache::tests`; Viper's `viper-style` `cascade` `fork_patches::atom_cache` | Viper's own; no upstream report | Viper PARSE-COST-2 (#5771) | 148 / 69 |
 "Lines" counts added lines in the patched file, comments included, above
 and inside the test module. The `miri` proof is Viper's gate step `miri`, which runs
 `viper-style`'s API tests (selectors over Viper's DOM, through these thin
@@ -4292,6 +4293,46 @@ Problem, change, every spot, the Miri commands and the before/after results:
 - **Upstream.** Not offered: upstream's AI usage policy forbids
   LLM-written code and prose. Viper's own; no upstream report.
 
+
+## Patch `atom-cache`
+
+- **Problem.** Every name a sheet's selectors and declarations hold
+  (classes, ids, tags, attribute names, custom property names, `var()`
+  names) becomes an atom through `string_cache`'s `Atom::from(&str)`:
+  phf's SipHash over the whole name to probe the static set, then, for any
+  other name, the process-wide dynamic set's mutex and a bucket walk. A
+  page's sheets repeat their names: on Viper's measured pages a 512-slot
+  cache cleared per sheet hits 76 to 89% of these calls on most rows (43 to
+  54% on three made of many distinct utility names), and the atom work is
+  5.9 to 10.3% of the sheet parse (Viper #5771's C1 step 0).
+- **Change.** `style/values/atom_cache.rs`: per thread, for the default
+  atom set and local names, 512 slots made at their first use inside a
+  sheet's parse, each holding a name's hash (FxHash's multiply-rotate) and
+  its atom; a lookup checks the atom's own text, so a hit is the atom
+  `string_cache` returns (one atom per string) and a miss builds it as
+  upstream does and keeps it. A `Scope` marks a sheet's parse
+  (`Stylesheet::parse_rules`); when a thread's outermost scope ends, every
+  slot it filled is cleared and its atoms dropped (the filled slots are
+  listed, so the clear is as cheap as the names). Outside a scope, and for
+  namespaces and prefixes, atoms are built as upstream builds them.
+- **Spots.** `style/values/atom_cache.rs` (new, with its tests);
+  `style/values/mod.rs` (`From<&str> for GenericAtomIdent`, the module);
+  `style/stylesheets/stylesheet.rs` (`Stylesheet::parse_rules` enters the
+  scope); `style/properties/properties.mako.rs`
+  (`PropertyId::parse_unchecked`'s custom property name);
+  `style/custom_properties.rs` (a `var()` or `env()` name).
+- **Fork tests.** `values::atom_cache::tests`: a cached atom is the atom
+  `string_cache` builds, for static, dynamic, case-differing and non-ASCII
+  names, in both cached sets; names that share a slot keep their own
+  atoms; the end of the outermost scope drops every cached atom, an inner
+  scope's end none; outside a scope nothing is cached.
+- **Viper proof.** `viper-style`'s `cascade` `fork_patches::atom_cache`: a
+  sheet with mixed-case and non-ASCII class, id and custom property names
+  serializes byte for byte as before and styles a document the same, and a
+  dynamic atom only that sheet named is gone once the sheet is dropped.
+- **Commands.** `cargo test -p stylo --features servo --lib atom_cache`.
+- **Upstream.** Not offered: upstream's AI usage policy forbids
+  LLM-written code and prose. Viper's own; no upstream report.
 ## Retired patches
 
 Patches that left this branch. Their code is gone from the branch head;

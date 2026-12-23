@@ -1222,7 +1222,8 @@ fn parse_declaration_value_block(
                         // that, see https://github.com/w3c/csswg-drafts/issues/3262.
                         let name = input.expect_ident()?;
                         let name =
-                            Atom::from(if substitution_kind == SubstitutionFunctionKind::Var {
+                            // VIPER-PATCH(atom-cache): through the sheet parse's atom cache.
+                            cached_atom(if substitution_kind == SubstitutionFunctionKind::Var {
                                 match parse_name(name.as_ref()) {
                                     Ok(name) => name,
                                     Err(()) => {
@@ -2020,4 +2021,17 @@ pub fn substitute<'a>(
         css: v.css,
         attr_taint,
     })
+}
+
+/// VIPER-PATCH(atom-cache): a `var()` or `env()` name's atom, through the
+/// sheet parse's atom cache in the servo build.
+#[cfg(feature = "servo")]
+fn cached_atom(name: &str) -> Atom {
+    crate::values::atom_cache::atom(name)
+}
+
+/// VIPER-PATCH(atom-cache): Gecko builds its atoms as upstream does.
+#[cfg(not(feature = "servo"))]
+fn cached_atom(name: &str) -> Atom {
+    Atom::from(name)
 }

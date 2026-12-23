@@ -27,6 +27,9 @@ use to_shmem::impl_trivial_to_shmem;
 pub use crate::url::CssUrl;
 
 pub mod animated;
+// VIPER-PATCH(atom-cache): the sheet parse's atom cache.
+#[cfg(feature = "servo")]
+pub mod atom_cache;
 pub mod computed;
 pub mod distance;
 pub mod generics;
@@ -379,10 +382,11 @@ impl<Set: string_cache::StaticAtomSet> PrecomputedHash for GenericAtomIdent<Set>
 }
 
 #[cfg(feature = "servo")]
-impl<'a, Set: string_cache::StaticAtomSet> From<&'a str> for GenericAtomIdent<Set> {
+// VIPER-PATCH(atom-cache): built through the sheet parse's atom cache.
+impl<'a, Set: atom_cache::CachedAtomSet> From<&'a str> for GenericAtomIdent<Set> {
     #[inline]
     fn from(string: &str) -> Self {
-        Self(string_cache::Atom::from(string))
+        Self(atom_cache::atom(string))
     }
 }
 
