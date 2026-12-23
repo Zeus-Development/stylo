@@ -243,30 +243,41 @@ mod tests {
         )
     }
 
-    /// Every block of `rules` and their descendants, keyed by its rule's
-    /// selectors (`nested` for nested declarations), in source order.
-    fn collect(rules: &[CssRule], guard: &SharedRwLockReadGuard, out: &mut Vec<(String, Block)>) {
+    /// A block, keyed by its rule's selectors (`nested` for nested
+    /// declarations), and, for an eager parse's block, whether the deferral
+    /// rule takes it: a style rule with no nested rule whose block declares
+    /// something.
+    type Entry = (String, Block, bool);
+
+    /// Every block of `rules` and their descendants, in source order; `eager`
+    /// when the parse was eager, as judging a block reads it.
+    fn collect(
+        rules: &[CssRule],
+        guard: &SharedRwLockReadGuard,
+        eager: bool,
+        out: &mut Vec<Entry>,
+    ) {
         for rule in rules {
             match rule {
                 CssRule::Style(rule) => {
                     let rule = rule.read_with(guard);
-                    out.push((rule.selectors.to_css_string(), rule.block.clone()));
+                    let deferrable =
+                        eager && rule.rules.is_none() && !rule.block.read_with(guard).is_empty();
+                    out.push((rule.selectors.to_css_string(), rule.block.clone(), deferrable));
                 },
                 CssRule::NestedDeclarations(rule) => {
-                    out.push(("nested".into(), rule.read_with(guard).block.clone()));
+                    out.push(("nested".into(), rule.read_with(guard).block.clone(), false));
                 },
                 _ => {},
             }
-            collect(rule.children(guard), guard, out);
+            collect(rule.children(guard), guard, eager, out);
         }
     }
 
-    fn blocks(
-        contents: &StylesheetContents,
-        guard: &SharedRwLockReadGuard,
-    ) -> Vec<(String, Block)> {
+    /// Every block of `contents`, none of them read.
+    fn blocks(contents: &StylesheetContents, guard: &SharedRwLockReadGuard) -> Vec<Entry> {
         let mut out = Vec::new();
-        collect(&contents.rules.read_with(guard).0, guard, &mut out);
+        collect(&contents.rules.read_with(guard).0, guard, false, &mut out);
         out
     }
 
@@ -277,17 +288,24 @@ mod tests {
     }
 
     /// Each block of `css` read from a deferring parse equals the eager
-    /// parse's, by value and serialization; returns every block's key and
-    /// those of the blocks deferred before their read.
+    /// parse's, by value and serialization; returns the keys of the blocks
+    /// the deferral rule takes in the eager parse, and of those the deferring
+    /// parse deferred.
     fn compare(css_text: &str) -> (Vec<String>, Vec<String>) {
         let lock = SharedRwLock::new();
         let (eager, lazy) = (sheet(css_text, false, &lock), sheet(css_text, true, &lock));
         let guard = lock.read();
-        let (eager, lazy) = (blocks(&eager, &guard), blocks(&lazy, &guard));
+        let mut eager_blocks = Vec::new();
+        collect(&eager.rules.read_with(&guard).0, &guard, true, &mut eager_blocks);
+        let (eager, lazy) = (eager_blocks, blocks(&lazy, &guard));
         assert_eq!(eager.len(), lazy.len());
-        let keys = lazy.iter().map(|(key, _)| key.clone()).collect();
+        let deferrable = eager
+            .iter()
+            .filter(|(_, _, deferrable)| *deferrable)
+            .map(|(key, _, _)| key.clone())
+            .collect();
         let mut deferred = Vec::new();
-        for ((eager_key, eager), (lazy_key, lazy)) in eager.iter().zip(&lazy) {
+        for ((eager_key, eager, _), (lazy_key, lazy, _)) in eager.iter().zip(&lazy) {
             assert_eq!(eager_key, lazy_key);
             let (eager, lazy) = (eager.read_with(&guard), lazy.read_with(&guard));
             assert!(!eager.is_deferred(), "{eager_key}");
@@ -298,21 +316,17 @@ mod tests {
             assert!(*eager == *lazy, "{eager_key}");
             assert!(!lazy.is_deferred() && lazy.pending.lock().is_none());
         }
-        (keys, deferred)
+        (deferrable, deferred)
     }
 
     #[test]
     fn a_deferred_block_reads_as_the_eager_block() {
-        // Every block defers but those holding braces or an at-rule (`.b`,
-        // `.j`), the empty and comment-only ones (`.e`, `.f`), the one with
-        // no declaration (`.g`) and the nested declarations. A group rule the
-        // build leaves disabled drops its rules from both parses alike.
-        let (keys, deferred) = compare(CORPUS);
-        let eager = [".b", ".e", ".f", ".g", ".j", "nested"];
-        let expected: Vec<_> = keys
-            .into_iter()
-            .filter(|key| !eager.contains(&key.as_str()))
-            .collect();
+        // The eager parse's style rules with no nested rule and a non-empty
+        // block defer, but for `.b`, whose custom property holds braces,
+        // which the parsed block does not show. A group rule the build
+        // leaves disabled drops its rules from both parses alike.
+        let (deferrable, deferred) = compare(CORPUS);
+        let expected: Vec<_> = deferrable.into_iter().filter(|key| key != ".b").collect();
         assert!(expected.len() >= 7, "{expected:?}");
         assert_eq!(deferred, expected);
     }
