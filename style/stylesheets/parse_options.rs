@@ -128,6 +128,14 @@ pub struct ParseOptions {
     /// [CSS Syntax 3 section 5.4.6]: https://drafts.csswg.org/css-syntax-3/#consume-declaration
     #[ignore_malloc_size_of = "static data"]
     pub unknown_properties: &'static [&'static str],
+    /// VIPER-PATCH(lazy-declaration-blocks): whether a sheet's parse keeps a
+    /// style rule's declarations as text, parsed at the block's first read
+    /// (`properties::declaration_block::deferred`). Only a block of
+    /// declarations alone is kept, and only when the parse has no error
+    /// reporter; a read gets the block an eager parse builds. The sheet's use
+    /// counters miss a deferred block's properties. Default `false`,
+    /// upstream's eager parse.
+    pub defer_declaration_blocks: bool,
 }
 
 impl Default for ParseOptions {
@@ -145,6 +153,7 @@ impl Default for ParseOptions {
             #[cfg(not(feature = "servo"))]
             unknown_media_features: &[],
             unknown_properties: &[], // VIPER-PATCH(unknown-properties)
+            defer_declaration_blocks: false, // VIPER-PATCH(lazy-declaration-blocks)
         }
     }
 }
@@ -170,6 +179,8 @@ impl PartialEq for ParseOptions {
             && self.unknown_media_features == other.unknown_media_features
             // VIPER-PATCH(unknown-properties)
             && self.unknown_properties == other.unknown_properties
+            // VIPER-PATCH(lazy-declaration-blocks)
+            && self.defer_declaration_blocks == other.defer_declaration_blocks
     }
 }
 
@@ -189,6 +200,8 @@ impl std::fmt::Debug for ParseOptions {
             .field("unknown_media_features", &self.unknown_media_features)
             // VIPER-PATCH(unknown-properties)
             .field("unknown_properties", &self.unknown_properties)
+            // VIPER-PATCH(lazy-declaration-blocks)
+            .field("defer_declaration_blocks", &self.defer_declaration_blocks)
             .finish()
     }
 }

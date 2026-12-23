@@ -785,6 +785,9 @@ impl CssRule {
             wants_first_declaration_block: false,
             error_reporting_state: Default::default(),
             rules: Default::default(),
+            // VIPER-PATCH(lazy-declaration-blocks): an inserted rule parses
+            // eagerly.
+            deferred: None,
         };
 
         if input

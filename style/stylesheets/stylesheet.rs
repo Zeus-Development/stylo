@@ -8,6 +8,8 @@ use crate::device::Device;
 use crate::error_reporting::{ContextualParseError, ParseErrorReporter};
 use crate::media_queries::MediaList;
 use crate::parser::ParserContext;
+// VIPER-PATCH(lazy-declaration-blocks): deferred declaration parsing.
+use crate::properties::declaration_block::deferred::DeferredSheet;
 use crate::shared_lock::{DeepCloneWithLock, Locked};
 use crate::shared_lock::{SharedRwLock, SharedRwLockReadGuard};
 use crate::stylesheets::loader::StylesheetLoader;
@@ -520,6 +522,13 @@ impl Stylesheet {
         // VIPER-PATCH(stylesheet-parse-options): the embedder's options.
         context.parse_options = parse_options;
 
+        // VIPER-PATCH(lazy-declaration-blocks): a sanitized parse keeps
+        // upstream's eager one.
+        let deferred = if sanitization_data.is_none() {
+            DeferredSheet::new(css, &context)
+        } else {
+            None
+        };
         let mut rule_parser = TopLevelRuleParser {
             shared_lock,
             loader: stylesheet_loader,
@@ -533,6 +542,7 @@ impl Stylesheet {
             wants_first_declaration_block: false,
             error_reporting_state: Default::default(),
             rules: Vec::new(),
+            deferred, // VIPER-PATCH(lazy-declaration-blocks)
         };
 
         {

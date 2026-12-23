@@ -14,6 +14,8 @@ use crate::parser::{Parse, ParserContext};
 use crate::properties::declaration_block::{
     parse_property_declaration_list, DeclarationParserState, PropertyDeclarationBlock,
 };
+// VIPER-PATCH(lazy-declaration-blocks): deferred declaration parsing.
+use crate::properties::declaration_block::deferred::{DeferredSheet, Skimmed};
 use crate::properties_and_values::rule::{parse_property_block, PropertyRuleName};
 use crate::selector_parser::{SelectorImpl, SelectorParser};
 use crate::shared_lock::{Locked, SharedRwLock};
@@ -121,6 +123,9 @@ pub struct TopLevelRuleParser<'a, 'i> {
     pub error_reporting_state: Vec<SelectorList<SelectorImpl>>,
     /// The rules we've parsed so far.
     pub rules: Vec<CssRule>,
+    /// VIPER-PATCH(lazy-declaration-blocks): the sheet's deferral state,
+    /// when its style rules' declarations parse at their first read.
+    pub deferred: Option<DeferredSheet<'a>>,
 }
 
 impl<'a, 'i> TopLevelRuleParser<'a, 'i> {
@@ -738,7 +743,15 @@ impl<'a, 'i> NestedRuleParser<'a, 'i> {
 
     fn nest_for_rule<R>(&mut self, rule_type: CssRuleType, cb: impl FnOnce(&mut Self) -> R) -> R {
         let old = self.context.nesting_context.save(rule_type);
+        // VIPER-PATCH(lazy-declaration-blocks): the block depth a deferred
+        // block's later parse starts from.
+        if let Some(deferred) = self.deferred.as_mut() {
+            deferred.enter();
+        }
         let r = cb(self);
+        if let Some(deferred) = self.deferred.as_mut() {
+            deferred.leave();
+        }
         self.context.nesting_context.restore(old);
         r
     }
@@ -851,6 +864,24 @@ impl<'a, 'i> NestedRuleParser<'a, 'i> {
 
     fn handle_error_reporting_selectors_post(&mut self) {
         self.error_reporting_state.pop();
+    }
+
+    /// VIPER-PATCH(lazy-declaration-blocks): the block of a style rule,
+    /// `input` at its start, when the sheet defers its declarations and the
+    /// block holds nothing else; else `None`, with `input` where it was.
+    fn defer_style_block(&mut self, input: &mut Parser<'i>) -> Option<PropertyDeclarationBlock> {
+        let top = &mut **self;
+        let deferred = top.deferred.as_mut()?;
+        let mut context = top.context.nesting_context;
+        context.save(CssRuleType::Style);
+        let saved = std::mem::replace(&mut top.context.nesting_context, context);
+        let skimmed = deferred.skim(input, &top.context);
+        top.context.nesting_context = saved;
+        match skimmed {
+            Skimmed::Empty => Some(PropertyDeclarationBlock::new()),
+            Skimmed::Pending(pending) => Some(PropertyDeclarationBlock::deferred(pending)),
+            Skimmed::Eager => None,
+        }
     }
 
     #[inline]
@@ -1150,6 +1181,20 @@ impl<'a, 'i> QualifiedRuleParser<'i> for NestedRuleParser<'a, 'i> {
             self.handle_error_reporting_selectors_pre(start, &selectors);
         }
         self.flush_declarations();
+        // VIPER-PATCH(lazy-declaration-blocks): a block of declarations alone
+        // is kept as text, parsed at its first read.
+        if let Some(block) = self.defer_style_block(input) {
+            let top = &mut **self;
+            let block = Arc::new(top.shared_lock.wrap(block));
+            top.rules
+                .push(CssRule::Style(Arc::new(top.shared_lock.wrap(StyleRule {
+                    selectors,
+                    block,
+                    rules: None,
+                    source_location,
+                }))));
+            return Ok(());
+        }
         let result = self.parse_nested(input, CssRuleType::Style, true);
         if reporting_errors {
             self.handle_error_reporting_selectors_post();
