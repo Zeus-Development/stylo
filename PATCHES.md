@@ -108,7 +108,8 @@ STYLO-PIN-C adds `servo-scrollbars-margin-trim`, `servo-paged-media` and
 to `stylo`; Viper's STYLE-THREAD-CACHES-IDLE-1 retires
 `thread-cache-miri-root` for `thread-cache-release` (`stylo`); Viper's
 STYLE-FIRST-PASS-COST-1 adds `sharing-parent-index` and
-`eager-pseudo-skip` to `stylo`.
+`eager-pseudo-skip` to `stylo`; Viper's
+CSSOM-STYLE-WRITE-COST-1 adds `shorthand-early-out` to `stylo`.
 The other four directories equal the base commit's. V10b part 4a pins no new
 crate; on 2026-10-15 it checked the two crates it patches again, as above:
 the `.crate` SHA-256 of `selectors` 0.41.0 and `stylo` 0.22.0 still equals
@@ -236,6 +237,7 @@ apart from the packaging files.
 | `has-compound-state-reset` | `stylo`: `invalidation/element/invalidation_map.rs` (with its tests) | Correctness: a `:has()` argument's compounds are filed right to left for invalidation, and the collector kept what it had noted of one compound for the next: once a compound was filed under an id, a class, an attribute or a tree-structural state, a compound to its left with a type alone, or none, was never filed. Under `div:has(section ~ .c)` a `section` inserted before a `.c` restyled nothing. Each compound now starts unfiled | `stylo` `invalidation::element::invalidation_map::has_compound_state_reset_tests`; Viper's `viper-style` `cascade` `fork_patches::has_compound_state` | A backport of upstream's `a971ee94` (2026-11-09, after `v0.22.0`): retired by the next base that holds it | Viper STYLE-HAS-TYPE-COMPOUND-DEPS-1 | 6 / 59 |
 | `has-next-sibling-stand-in` | `stylo`: `invalidation/element/relative_selector.rs` | Correctness: the walk from an inserted element skips a `:has()` compound when a sibling of the element matches it too and so stands in for it, the previous sibling or, without one, the next. Under a compound with `~` or `+` to its right the next sibling cannot: what follows the element need not follow that sibling. Under `div:has(.a ~ .c)` an `.a` inserted before a lone `.a.c` restyled nothing. Only a previous sibling stands in for such a compound now | Viper's `viper-style` `cascade` `fork_patches::has_compound_state` and `cascade_properties an_element_inserted_before_its_stand_in_restyles_the_has_anchor` | Upstream's main has the same code (2026-12-25). Candidate; draft to the owner first | Viper STYLE-HAS-TYPE-COMPOUND-DEPS-1 | 13 / 0 |
 | `container-query-dependencies` | `stylo`: `style_resolver.rs`, `data.rs`, `sharing/mod.rs`, `sample_values.rs`, `properties_and_values/value.rs`, `queries/condition.rs`, `stylesheets/container_rule.rs`, `stylist.rs`, `context.rs`, `matching.rs` | Standard: CSS Conditional 5 sections 5 and 6.2. The container conditions that an element's eager pseudo-elements evaluated are kept when no rule matched (a `::before` that only a container query generates left no style to say so, and never appeared); a size container whose pseudo-elements read its size shares no style with a sibling; a `style()` query compares values whichever of them came through `attr()`; an embedder may name the custom properties the document's `style()` queries read, and a change of another one matches no reader again | Viper's `viper-style` `cascade` `style_queries` and `containers`; `viper-layout` `incremental` `containers::a_before_only_a_size_query_generates_has_its_box_at_once` | Not offered: upstream's AI usage policy forbids LLM-written code and prose; Viper's own, no upstream report | Viper CONTAINER-STYLE-QUERY-INVALIDATION-1 | 250 / 0 |
+| `shorthand-early-out` | `stylo`: `properties/declaration_block.rs` (with its tests) | Speed: serializing a declaration block (CSSOM section 6.7.2) asks, for each longhand's shorthands, whether the block declares all of the shorthand's longhands. Upstream first collects every one of them, each checked for its preference, and compares the set. Nearly every longhand maps to `all`, so every serialization of any block walks the hundreds of longhands of `all` once (upstream's own note at `LonghandId::shorthands` names this). The walk now stops at the first longhand the block does not declare. The answer, and so every serialization, is unchanged | `stylo` `properties::declaration_block::shorthand_early_out_tests`; Viper's `viper-style` `cascade` `fork_patches::shorthand_early_out` | Not offered: upstream's AI usage policy forbids LLM-written code and prose; Viper's own, no upstream report | Viper CSSOM-STYLE-WRITE-COST-1 | 22 / 52 |
 "Lines" counts added lines in the patched file, comments included, above
 and inside the test module. The `miri` proof is Viper's gate step `miri`, which runs
 `viper-style`'s API tests (selectors over Viper's DOM, through these thin
@@ -4505,6 +4507,35 @@ Problem, change, every spot, the Miri commands and the before/after results:
   property counted, siblings of different sizes), and `viper-layout`'s
   `incremental`
   `containers::a_before_only_a_size_query_generates_has_its_box_at_once`.
+- **Upstream.** Not offered: upstream's AI usage policy forbids
+  LLM-written code and prose. Viper's own; no upstream report.
+
+## Patch `shorthand-early-out`
+
+- **Problem.** `PropertyDeclarationBlock::to_css` follows CSSOM's
+  "serialize a CSS declaration block". For each declaration it tries every
+  shorthand the longhand maps to, and a shorthand counts only when the block
+  declares all its longhands. Upstream collected the shorthand's longhands
+  into a set, asking each whether it is enabled, before it compared the set
+  with the block. Nearly every longhand maps to `all`, so each serialization
+  of any block did that for the hundreds of longhands of `all`, once. A
+  script that writes `element.style` serializes the block at each write:
+  Viper #6673 measured 1.8 us of a 5.8 us write of `color` there.
+- **Change.** `all_longhands_of` collects the set and stops at the first
+  longhand the block does not declare. The longhands come from the same
+  `ShorthandId::longhands`, so the legacy shorthands and `all` are answered
+  as before, and a held shorthand gets the same set.
+- **Spots.** `style/properties/declaration_block.rs` (`all_longhands_of`,
+  its call in `to_css`).
+- **Fork tests.** `shorthand_early_out_tests`: for every shorthand, `all`
+  and the legacy ones included, a block of all its longhands holds it with
+  the whole set, and a block without the first, the middle or the last one
+  does not, as the full comparison says.
+- **Viper proof.** `viper-style`'s `cascade`
+  `fork_patches::shorthand_early_out` (the serializations of blocks over
+  every shorthand, `all`, custom properties and mixed importance, recorded
+  before the patch).
+- **Commands.** `cargo test -p stylo --features servo --lib shorthand_early_out`.
 - **Upstream.** Not offered: upstream's AI usage policy forbids
   LLM-written code and prose. Viper's own; no upstream report.
 
