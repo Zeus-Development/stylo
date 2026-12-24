@@ -229,6 +229,7 @@ apart from the packaging files.
 | `overflow-clip-margin-negative` | `stylo`: `values/specified/box.rs`, `values/computed/box.rs`, `properties/declaration_block.rs` (its test) | Standard: the CSSWG resolved on 2025-01-30 (w3c/csswg-drafts#11355) to "allow negative lengths in overflow-clip-margin, with the obvious effect", tested by WPT's `css/css-overflow/parsing/overflow-clip-margin.html` (`-10px`, `content-box -10px`, `calc(-50px)`) and the reftests `overflow-clip-margin-016`/`017`; upstream kept the older `<visual-box> \|\| <length [0,∞]>`, so a negative declaration was dropped and the cascaded value stayed (Viper #6119 measured 120 by 120 where Chrome 158 gives 100 by 100). The specified and computed offset is a `<length>` of either sign; the visual box, the serialization and the animation are upstream's | `stylo` `overflow_clip_margin_negative_tests`; Viper's `viper-style` `cascade` `fork_patches::overflow_clip_margin_negative::a_negative_overflow_clip_margin_computes` | Viper's own; no upstream report | Viper STYLE-OVERFLOW-CLIP-MARGIN-NEGATIVE-1 | 16 / 31 |
 | `keyframe-extrapolation` | `stylo`: `servo/animation.rs` (with its tests) | Standard: Web Animations 1 section 5.3.4 samples a keyframe effect at its transformed progress, which an easing such as `cubic-bezier(0, 1.83, 1, 1.83)` takes outside `[0, 1]`: before 0 the first keyframe interval and past 1 the last one extrapolate. Viper applies an effect's easing (`Element.animate()`) itself and wrote the result as the paused progress, which the sampler clamps to the end keyframe past 1 and fills (or drops) below 0, so `contain-intrinsic-size` from `20px 40px` to `30px 50px` at 1.5 read `30px 50px`, not `35px 55px` (WPT `css/css-sizing/contain-intrinsic-size/animation/contain-intrinsic-size-interpolation.html`, `css/css-viewport/animations/zoom-interpolation.html`; Viper #6347). CSS Animations already extrapolate, through a keyframe's timing function. `Animation::extrapolated_progress`, which the embedder sets on a paused animation that has a value, takes the sampler to that interval, each property's own, interpolated past its end with its start keyframe's easing; every type's `Animate` decides its value, as for CSS Animations | `stylo` `servo::animation::keyframe_extrapolation_tests`; Viper's `viper-style` `animation::script::tests::an_overshooting_easing_extrapolates_the_keyframes` | Not offered: upstream's AI usage policy forbids LLM-written code and prose; Viper's own, no upstream report | Viper WEB-ANIMATIONS-KEYFRAME-EXTRAPOLATION-1 | 63 / 85 |
 | `thread-cache-release` | `stylo`: `thread_cache.rs` (new, with its tests), `bloom.rs`, `sharing/mod.rs`, `lib.rs` | Memory: upstream leaks its bloom filter and style-sharing cache (`Box::leak` behind a thread-local `&'static`), 34.2 KiB a thread, once per thread that styles, because a thread pool's workers may not run thread-local destructors. An embedder that styles on many threads holds them all while idle (Viper #6300: 15 to 17 threads on the heavy pages, 0.4 to 0.6 MiB), and the caches of every thread that exits stay leaked (17 retired frame threads on one page, 582 KiB; about 28 KiB per navigation). Each thread's two caches sit in slots its thread-local holds and a process registry holds weakly: a take moves the cache out (making it when the slot is empty) and its guard puts it back, the thread's exit frees them, and `thread_cache::release_idle` frees from any thread every cache no traversal holds. A second take on one thread makes its own cache instead of panicking. Replaces `thread-cache-miri-root` (section "Retired patches"): nothing is leaked, so Miri's leak check needs no exemption | `stylo` `thread_cache::tests`; Viper's `viper-style` `cascade` `fork_patches::thread_cache_release` and the gate step `miri` | Viper's own; no upstream report | Viper STYLE-THREAD-CACHES-IDLE-1 | 160 / 67 |
+| `lazy-declaration-blocks` | `stylo`: `properties/declaration_block/deferred.rs` (new, with its tests), `properties/declaration_block.rs`, `stylesheets/rule_parser.rs`, `stylesheets/stylesheet.rs`, `stylesheets/mod.rs`, `stylesheets/parse_options.rs` (a test), `stylist.rs` | Speed and memory: a sheet's parse builds every style rule's declarations, though on Viper's measured pages 59 to 94% of style rules never match an element (Viper #5771, CSS step 0b); with this patch a sheet parse takes 0.43 to 0.72 of the eager one's instructions, and a document's first styling, its matching blocks' parse included, 0.62 to 0.99 (Viper #6556, 14 pages). An embedder that shares the sheet's text (`SourceText::Shared`, an `Arc<str>`; a plain `&str` parses eagerly, as upstream) gets a style rule whose block holds only declarations skimmed to its end and kept as a range of that text, never copied; its first read parses that range with the sheet's context, the rule's nesting context and the nesting allowance the eager parse had left, so every read sees the block an eager parse builds. Not deferred: a block with a nested rule or an at-rule, any block of a parse with an error reporter or sanitization, inserted rules and `style` attributes. The sheet's use counters miss a deferred block's properties, and its declaration count before the read is the declarations its text names | `stylo` `properties::declaration_block::deferred::tests`; Viper's `viper-style` `cascade` `fork_patches::lazy_declaration_blocks` | Viper's own; no upstream report | Viper CSS-LAZY-RULE-BODIES-1 (#6556) | 331 / 175 |
 "Lines" counts added lines in the patched file, comments included, above
 and inside the test module. The `miri` proof is Viper's gate step `miri`, which runs
 `viper-style`'s API tests (selectors over Viper's DOM, through these thin
@@ -4292,6 +4293,73 @@ Problem, change, every spot, the Miri commands and the before/after results:
 - **Upstream.** Not offered: upstream's AI usage policy forbids
   LLM-written code and prose. Viper's own; no upstream report.
 
+
+## Patch `lazy-declaration-blocks`
+
+- **Problem.** A sheet's parse builds the declarations of every style
+  rule, but most style rules of a page's sheets never match an element: on
+  Viper's measured pages 59 to 94% of them (Viper #5771, CSS step 0b). The
+  parse and the memory those blocks take are spent for nothing; Viper's
+  #6556 measured this patch's sheet parse at 0.43 to 0.72 of the eager
+  parse's instructions on 14 pages.
+- **Change.** The two `from_str_with_options` take the text as a
+  `SourceText`: `Plain(&str)` parses as upstream, `Shared(&Arc<str>)` is the
+  embedder's opt-in. When the text is shared and the parse has no error
+  reporter and no sanitization,
+  `NestedRuleParser::parse_block` skims a style rule's block: its top-level
+  tokens up to the closing brace. A block with no `:` at top level becomes
+  an empty block; one with a curly-bracket block or an at-keyword at top
+  level (a nested rule, an at-rule, a custom property holding braces)
+  parses eagerly, as upstream; any other becomes a deferred block, holding
+  its byte range of the shared text (one share for all of a sheet's blocks,
+  held with the sheet's origin, URL data, parsing mode, quirks mode,
+  namespaces and options, so a block never reads its sheet again), the rule's
+  nesting context and the nested-block allowance the eager parse had left
+  (cssparser's limit of 75 less the block's depth, which `nest_for_rule`
+  tracks). `PropertyDeclarationBlock` keeps its declarations in a
+  `OnceLock`: the first read through `&self` parses the range with
+  `parse_property_declaration_list` and drops the block's share of the
+  text; a write parses first; `clear` drops the text unparsed; a copy of a
+  deferred block (a sheet's deep clone) stays deferred on the same text. Since a
+  block with no nested rule or at-rule holds declarations and invalid
+  items only, and the two parsers drop an invalid item alike, the parsed
+  block equals the eager one. `CascadeData`'s declaration count reads
+  `declaration_count_hint`, which does not parse.
+- **Spots.** `style/properties/declaration_block/deferred.rs` (new, with
+  its tests); `style/properties/declaration_block.rs` (the block's fields
+  move into `ParsedDeclarations`, read through `parsed()` and written through
+  `parsed_mut()`; `deferred`, `is_deferred`, `declaration_count_hint`);
+  `style/stylesheets/rule_parser.rs` (`TopLevelRuleParser::deferred`,
+  `defer_style_block`, the depth count in `nest_for_rule`);
+  `style/stylesheets/stylesheet.rs` (`SourceText`, the parse's deferral state);
+  `style/stylesheets/mod.rs` (an inserted rule parses eagerly);
+  `style/stylesheets/parse_options.rs` (its tests' calls); `style/stylist.rs`
+  (the declaration count).
+- **Size.** 331 code lines, over the 100-line target: most are the block's
+  reads and writes moved behind `parsed()` and `parsed_mut()`, one line
+  each, covered by the marker on the struct.
+- **Limits.** The sheet's use counters do not count a deferred block's
+  properties, so an embedder that reads them parses plain text. Before
+  its read, a deferred block's declaration count is the number of
+  declarations its text names, before shorthands expand.
+- **Fork tests.** `properties::declaration_block::deferred::tests`: each
+  block of a corpus (shorthands, `!important`, overrides, custom properties
+  and `var()`, URLs, invalid declarations, empty and comment-only blocks,
+  group rules, a nested rule) read from a deferring parse equals the eager
+  parse's by value and serialization, the expected blocks were deferred,
+  and each read drops its text; values nested across the block limit
+  parse alike under enclosing rules; counting and clearing a deferred
+  block parse nothing; a deferred block's copy stays deferred; threads reading a deferred block at once agree; a
+  deferring sheet and its copy hold one share of the text until their last
+  block parses; a parse with an error reporter, or of plain text, defers
+  nothing.
+- **Viper proof.** `viper-style`'s `cascade`
+  `fork_patches::lazy_declaration_blocks`: a document styled from deferring
+  sheets computes the styles the eager sheets give, a cascade build parses
+  no deferred block, and CSSOM reads and writes see the eager block.
+- **Commands.** `cargo test -p stylo --features servo --lib deferred`.
+- **Upstream.** Not offered: upstream's AI usage policy forbids
+  LLM-written code and prose. Viper's own; no upstream report.
 ## Retired patches
 
 Patches that left this branch. Their code is gone from the branch head;

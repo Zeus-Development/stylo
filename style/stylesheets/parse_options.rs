@@ -422,7 +422,7 @@ mod tests {
     fn parsed(css: &str, options: ParseOptions) -> (usize, Vec<bool>) {
         let lock = SharedRwLock::new();
         let contents = StylesheetContents::from_str_with_options(
-            css,
+            css.into(),
             url(),
             Origin::Author,
             &lock,
@@ -1071,7 +1071,7 @@ mod selector_names_tests {
         let rules = |options| {
             let url = UrlExtraData::from(::url::Url::parse("about:blank").unwrap());
             let contents = StylesheetContents::from_str_with_options(
-                ":made-up {} ::made-up {} :horizontal {} ::-webkit-scrollbar {} p {}",
+                ":made-up {} ::made-up {} :horizontal {} ::-webkit-scrollbar {} p {}".into(),
                 url,
                 Origin::Author,
                 &lock,

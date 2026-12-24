@@ -49,10 +49,19 @@ use std::fmt::{self, Write};
 use std::iter::Zip;
 use std::slice::Iter;
 use std::sync::atomic::AtomicBool;
+// VIPER-PATCH(lazy-declaration-blocks): a block's declarations, set at
+// its first read when its parse was deferred.
+use std::sync::OnceLock;
 use style_traits::{
     CssString, CssStringWriter, CssWriter, ParseError, ParsingMode, StyleParseErrorKind, ToCss,
 };
 use thin_vec::ThinVec;
+
+// VIPER-PATCH(lazy-declaration-blocks): deferred declaration parsing.
+pub mod deferred;
+use self::deferred::PendingBlock;
+#[cfg(feature = "gecko")]
+use malloc_size_of::{MallocSizeOf, MallocSizeOfOps};
 
 /// A set of property declarations including animations and transitions.
 #[derive(Default)]
@@ -230,9 +239,30 @@ impl<'a> Iterator for PropertyDeclarationIdSetIterator<'a> {
 }
 
 /// Overridden declarations are skipped.
+///
+/// VIPER-PATCH(lazy-declaration-blocks): a block a sheet's parse deferred
+/// holds its declarations as text until its first read, which parses them
+/// (`deferred`); every read and write of the declarations goes through
+/// `parsed()` or `parsed_mut()`.
+pub struct PropertyDeclarationBlock {
+    /// The declarations, set at construction or at the first read of a
+    /// deferred block.
+    parsed: OnceLock<ParsedDeclarations>,
+
+    /// A deferred block's text, taken by its first read.
+    pending: parking_lot::Mutex<Option<Box<PendingBlock>>>,
+
+    /// Whether this declaration block may be mutated by CSSOM without copying.
+    /// Set when a declaration is shared across elements and needs to be copied, even when not in
+    /// the rule tree, e.g. via the style attribute or the XUL prototype caches.
+    pub immutable: AtomicBool,
+}
+
+/// VIPER-PATCH(lazy-declaration-blocks): a block's declarations, the fields
+/// upstream's `PropertyDeclarationBlock` holds itself.
 #[cfg_attr(feature = "gecko", derive(MallocSizeOf))]
 #[derive(Default)]
-pub struct PropertyDeclarationBlock {
+pub struct ParsedDeclarations {
     /// The group of declarations, along with their importance.
     ///
     /// Only deduplicated declarations appear here.
@@ -243,38 +273,118 @@ pub struct PropertyDeclarationBlock {
 
     /// The set of properties that are present in the block.
     property_ids: PropertyDeclarationIdSet,
+}
 
-    /// Whether this declaration block may be mutated by CSSOM without copying.
-    /// Set when a declaration is shared across elements and needs to be copied, even when not in
-    /// the rule tree, e.g. via the style attribute or the XUL prototype caches.
-    pub immutable: AtomicBool,
+impl Default for PropertyDeclarationBlock {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+#[cfg(feature = "gecko")]
+impl MallocSizeOf for PropertyDeclarationBlock {
+    fn size_of(&self, ops: &mut MallocSizeOfOps) -> usize {
+        self.parsed.get().map_or(0, |parsed| parsed.size_of(ops))
+    }
+}
+
+impl PropertyDeclarationBlock {
+    /// A block holding `parsed`.
+    fn from_parsed(parsed: ParsedDeclarations) -> Self {
+        Self {
+            parsed: OnceLock::from(parsed),
+            pending: parking_lot::Mutex::new(None),
+            immutable: AtomicBool::new(false),
+        }
+    }
+
+    /// A block whose declarations parse from `pending` at its first read.
+    pub fn deferred(pending: Box<PendingBlock>) -> Self {
+        Self {
+            parsed: OnceLock::new(),
+            pending: parking_lot::Mutex::new(Some(pending)),
+            immutable: AtomicBool::new(false),
+        }
+    }
+
+    /// Whether the block's declarations are still unparsed text.
+    pub fn is_deferred(&self) -> bool {
+        self.parsed.get().is_none()
+    }
+
+    /// The number of declarations, without parsing a deferred block: for one
+    /// still deferred, the declarations its text names, before shorthands
+    /// expand.
+    pub fn declaration_count_hint(&self) -> usize {
+        if let Some(parsed) = self.parsed.get() {
+            return parsed.declarations.len();
+        }
+        let pending = self.pending.lock().as_ref().map(|pending| pending.count());
+        pending.unwrap_or_else(|| self.len())
+    }
+
+    /// The declarations, parsing a deferred block's text first.
+    #[inline]
+    fn parsed(&self) -> &ParsedDeclarations {
+        self.parsed.get_or_init(|| {
+            let pending = self.pending.lock().take();
+            pending.map_or_else(ParsedDeclarations::default, |pending| pending.parse())
+        })
+    }
+
+    /// The declarations to change, parsing a deferred block's text first.
+    #[inline]
+    fn parsed_mut(&mut self) -> &mut ParsedDeclarations {
+        if self.parsed.get().is_none() {
+            let pending = self.pending.get_mut().take();
+            let parsed =
+                pending.map_or_else(ParsedDeclarations::default, |pending| pending.parse());
+            self.parsed = OnceLock::from(parsed);
+        }
+        match self.parsed.get_mut() {
+            Some(parsed) => parsed,
+            // Set just above.
+            None => unreachable!("a block's declarations are set before they change"),
+        }
+    }
+
+    /// The declarations, taken out of the block.
+    fn into_parsed(mut self) -> ParsedDeclarations {
+        std::mem::take(self.parsed_mut())
+    }
 }
 
 impl to_shmem::ToShmem for PropertyDeclarationBlock {
     fn to_shmem(&self, builder: &mut to_shmem::SharedMemoryBuilder) -> to_shmem::Result<Self> {
         use std::mem::ManuallyDrop;
-        let declarations = self.declarations.to_shmem(builder)?;
-        let declarations_importance = self.declarations_importance.to_shmem(builder)?;
-        let property_ids = self.property_ids.to_shmem(builder)?;
-        let immutable = AtomicBool::new(true);
-
-        Ok(ManuallyDrop::new(Self {
+        let parsed = self.parsed();
+        let declarations = parsed.declarations.to_shmem(builder)?;
+        let declarations_importance = parsed.declarations_importance.to_shmem(builder)?;
+        let property_ids = parsed.property_ids.to_shmem(builder)?;
+        let block = Self::from_parsed(ParsedDeclarations {
             declarations: ManuallyDrop::into_inner(declarations),
             declarations_importance: ManuallyDrop::into_inner(declarations_importance),
             property_ids: ManuallyDrop::into_inner(property_ids),
-            immutable,
-        }))
+        });
+        block.immutable.store(true, std::sync::atomic::Ordering::Relaxed);
+        Ok(ManuallyDrop::new(block))
     }
 }
 
 impl Clone for PropertyDeclarationBlock {
     fn clone(&self) -> Self {
-        Self {
-            declarations: self.declarations.clone(),
-            declarations_importance: self.declarations_importance.clone(),
-            property_ids: self.property_ids.clone(),
-            immutable: AtomicBool::new(false),
+        // VIPER-PATCH(lazy-declaration-blocks): a deferred block's copy
+        // stays deferred, on the same shared text.
+        let pending = self.pending.lock().clone();
+        if let Some(pending) = pending {
+            return Self::deferred(pending);
         }
+        let parsed = self.parsed();
+        Self::from_parsed(ParsedDeclarations {
+            declarations: parsed.declarations.clone(),
+            declarations_importance: parsed.declarations_importance.clone(),
+            property_ids: parsed.property_ids.clone(),
+        })
     }
 }
 
@@ -283,8 +393,9 @@ impl PartialEq for PropertyDeclarationBlock {
         // property_ids must be equal if declarations are equal, so we don't
         // need to compare them explicitly.
         // immutable doesn't matter for equality either.
-        self.declarations == other.declarations
-            && self.declarations_importance == other.declarations_importance
+        let (this, other) = (self.parsed(), other.parsed());
+        this.declarations == other.declarations
+            && this.declarations_importance == other.declarations_importance
     }
 }
 
@@ -402,7 +513,7 @@ impl<'a, 'cx, 'cx_a: 'cx> Iterator for AnimationValueIterator<'a, 'cx, 'cx_a> {
 
 impl fmt::Debug for PropertyDeclarationBlock {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        self.declarations.fmt(f)
+        self.parsed().declarations.fmt(f)
     }
 }
 
@@ -410,24 +521,23 @@ impl PropertyDeclarationBlock {
     /// Returns the number of declarations in the block.
     #[inline]
     pub fn len(&self) -> usize {
-        self.declarations.len()
+        self.parsed().declarations.len()
     }
 
     /// Returns whether the block is empty.
     #[inline]
     pub fn is_empty(&self) -> bool {
-        self.declarations.is_empty()
+        self.parsed().declarations.is_empty()
     }
 
     /// Create an empty block
     #[inline]
     pub fn new() -> Self {
-        PropertyDeclarationBlock {
+        Self::from_parsed(ParsedDeclarations {
             declarations: ThinVec::new(),
             declarations_importance: SmallBitVec::new(),
             property_ids: PropertyDeclarationIdSet::default(),
-            immutable: AtomicBool::new(false),
-        }
+        })
     }
 
     /// Create a block with a single declaration
@@ -436,30 +546,30 @@ impl PropertyDeclarationBlock {
         property_ids.insert(declaration.id());
         let mut declarations = ThinVec::with_capacity(1);
         declarations.push(declaration);
-        PropertyDeclarationBlock {
+        Self::from_parsed(ParsedDeclarations {
             declarations,
             declarations_importance: SmallBitVec::from_elem(1, importance.important()),
             property_ids,
-            immutable: AtomicBool::new(false),
-        }
+        })
     }
 
     /// The declarations in this block
     #[inline]
     pub fn declarations(&self) -> &[PropertyDeclaration] {
-        &self.declarations
+        &self.parsed().declarations
     }
 
     /// The `important` flags for declarations in this block
     #[inline]
     pub fn declarations_importance(&self) -> &SmallBitVec {
-        &self.declarations_importance
+        &self.parsed().declarations_importance
     }
 
     /// Iterate over `(PropertyDeclaration, Importance)` pairs
     #[inline]
     pub fn declaration_importance_iter(&self) -> DeclarationImportanceIterator<'_> {
-        DeclarationImportanceIterator::new(&self.declarations, &self.declarations_importance)
+        let parsed = self.parsed();
+        DeclarationImportanceIterator::new(&parsed.declarations, &parsed.declarations_importance)
     }
 
     /// Iterate over `PropertyDeclaration` for Importance::Normal
@@ -487,7 +597,7 @@ impl PropertyDeclarationBlock {
     /// which should be maintained whenever `declarations` is changed.
     #[inline]
     pub fn any_important(&self) -> bool {
-        !self.declarations_importance.all_false()
+        !self.parsed().declarations_importance.all_false()
     }
 
     /// Returns whether this block contains any declaration without `!important`.
@@ -496,26 +606,26 @@ impl PropertyDeclarationBlock {
     /// which should be maintained whenever `declarations` is changed.
     #[inline]
     pub fn any_normal(&self) -> bool {
-        !self.declarations_importance.all_true()
+        !self.parsed().declarations_importance.all_true()
     }
 
     /// Returns a `PropertyDeclarationIdSet` representing the properties that are changed in
     /// this block.
     #[inline]
     pub fn property_ids(&self) -> &PropertyDeclarationIdSet {
-        &self.property_ids
+        &self.parsed().property_ids
     }
 
     /// Returns whether this block contains a declaration of a given property id.
     #[inline]
     pub fn contains(&self, id: PropertyDeclarationId) -> bool {
-        self.property_ids.contains(id)
+        self.parsed().property_ids.contains(id)
     }
 
     /// Returns whether this block contains any reset longhand.
     #[inline]
     pub fn contains_any_reset(&self) -> bool {
-        self.property_ids.contains_any_reset()
+        self.parsed().property_ids.contains_any_reset()
     }
 
     /// Get a declaration for a given property.
@@ -671,7 +781,7 @@ impl PropertyDeclarationBlock {
         let push_calls_count = drain.declarations.len() + all_shorthand_len;
 
         // With deduplication the actual length increase may be less than this.
-        self.declarations.reserve(push_calls_count);
+        self.parsed_mut().declarations.reserve(push_calls_count);
 
         let mut changed = false;
         for decl in &mut drain.declarations {
@@ -691,15 +801,16 @@ impl PropertyDeclarationBlock {
     ///
     /// This is only used for parsing and internal use.
     pub fn push(&mut self, declaration: PropertyDeclaration, importance: Importance) -> bool {
+        let this = self.parsed_mut();
         let id = declaration.id();
-        if !self.property_ids.insert(id) {
+        if !this.property_ids.insert(id) {
             let mut index_to_remove = None;
-            for (i, slot) in self.declarations.iter_mut().enumerate() {
+            for (i, slot) in this.declarations.iter_mut().enumerate() {
                 if slot.id() != id {
                     continue;
                 }
 
-                let important = self.declarations_importance[i];
+                let important = this.declarations_importance[i];
 
                 // For declarations from parsing, non-important declarations
                 // shouldn't override existing important one.
@@ -712,16 +823,16 @@ impl PropertyDeclarationBlock {
             }
 
             if let Some(index) = index_to_remove {
-                self.declarations.remove(index);
-                self.declarations_importance.remove(index);
-                self.declarations.push(declaration);
-                self.declarations_importance.push(importance.important());
+                this.declarations.remove(index);
+                this.declarations_importance.remove(index);
+                this.declarations.push(declaration);
+                this.declarations_importance.push(importance.important());
                 return true;
             }
         }
 
-        self.declarations.push(declaration);
-        self.declarations_importance.push(importance.important());
+        this.declarations.push(declaration);
+        this.declarations_importance.push(importance.important());
         true
     }
 
@@ -744,12 +855,13 @@ impl PropertyDeclarationBlock {
                 .any(|decl| {
                     !self.contains(decl.id())
                         || self
+                            .parsed()
                             .declarations
                             .iter()
                             .enumerate()
                             .find(|&(_, d)| d.id() == decl.id())
                             .is_none_or(|(i, d)| {
-                                let important = self.declarations_importance[i];
+                                let important = self.parsed().declarations_importance[i];
                                 *d != decl || important != importance.important()
                             })
                 });
@@ -771,7 +883,7 @@ impl PropertyDeclarationBlock {
                     if let Some(longhand_id) = longhand_id {
                         if let Some(logical_group) = longhand_id.logical_group() {
                             let mut needs_append = false;
-                            for (pos, decl) in self.declarations.iter().enumerate().rev() {
+                            for (pos, decl) in self.parsed().declarations.iter().enumerate().rev() {
                                 let id = match decl.id().as_longhand() {
                                     Some(id) => id,
                                     None => continue,
@@ -780,7 +892,7 @@ impl PropertyDeclarationBlock {
                                     if needs_append {
                                         return DeclarationUpdate::AppendAndRemove { pos };
                                     }
-                                    let important = self.declarations_importance[pos];
+                                    let important = self.parsed().declarations_importance[pos];
                                     if decl == declaration && important == importance.important() {
                                         return DeclarationUpdate::None;
                                     }
@@ -796,12 +908,12 @@ impl PropertyDeclarationBlock {
                             unreachable!("Longhand should be found in loop above");
                         }
                     }
-                    self.declarations
+                    self.parsed().declarations
                         .iter()
                         .enumerate()
                         .find(|&(_, decl)| decl.id() == declaration.id())
                         .map_or(DeclarationUpdate::Append, |(pos, decl)| {
-                            let important = self.declarations_importance[pos];
+                            let important = self.parsed().declarations_importance[pos];
                             if decl == declaration && important == importance.important() {
                                 DeclarationUpdate::None
                             } else {
@@ -835,29 +947,30 @@ impl PropertyDeclarationBlock {
         importance: Importance,
         updates: &mut SourcePropertyDeclarationUpdate,
     ) {
+        let this = self.parsed_mut();
         let important = importance.important();
         if !matches!(drain.all_shorthand, AllShorthand::NotSet) {
             debug_assert!(updates.updates.is_empty());
             for decl in drain.all_shorthand.declarations() {
                 let id = decl.id();
-                if self.property_ids.insert(id) {
-                    self.declarations.push(decl);
-                    self.declarations_importance.push(important);
+                if this.property_ids.insert(id) {
+                    this.declarations.push(decl);
+                    this.declarations_importance.push(important);
                 } else {
-                    let (idx, slot) = self
+                    let (idx, slot) = this
                         .declarations
                         .iter_mut()
                         .enumerate()
                         .find(|(_, d)| d.id() == decl.id())
                         .unwrap();
                     *slot = decl;
-                    self.declarations_importance.set(idx, important);
+                    this.declarations_importance.set(idx, important);
                 }
             }
             return;
         }
 
-        self.declarations.reserve(updates.new_count);
+        this.declarations.reserve(updates.new_count);
         if updates.any_removal {
             // Prepare for removal and fixing update positions.
             struct UpdateOrRemoval<'a> {
@@ -885,8 +998,8 @@ impl PropertyDeclarationBlock {
                 .rev()
                 .filter(|update| update.remove)
                 .for_each(|update| {
-                    self.declarations.remove(update.pos);
-                    self.declarations_importance.remove(update.pos);
+                    this.declarations.remove(update.pos);
+                    this.declarations_importance.remove(update.pos);
                 });
             // Fixup pos field for updates.
             let mut removed_count = 0;
@@ -909,13 +1022,13 @@ impl PropertyDeclarationBlock {
             match *update {
                 DeclarationUpdate::None => {},
                 DeclarationUpdate::Append | DeclarationUpdate::AppendAndRemove { .. } => {
-                    self.property_ids.insert(decl.id());
-                    self.declarations.push(decl);
-                    self.declarations_importance.push(important);
+                    this.property_ids.insert(decl.id());
+                    this.declarations.push(decl);
+                    this.declarations_importance.push(important);
                 },
                 DeclarationUpdate::UpdateInPlace { pos } => {
-                    self.declarations[pos] = decl;
-                    self.declarations_importance.set(pos, important);
+                    this.declarations[pos] = decl;
+                    this.declarations_importance.set(pos, important);
                 },
             }
         }
@@ -932,7 +1045,7 @@ impl PropertyDeclarationBlock {
             }
         }
 
-        self.declarations
+        self.parsed().declarations
             .iter()
             .position(|declaration| declaration.id().is_or_is_longhand_of(property))
     }
@@ -940,17 +1053,19 @@ impl PropertyDeclarationBlock {
     /// Removes a given declaration at a given index.
     #[inline]
     fn remove_declaration_at(&mut self, i: usize) {
-        self.property_ids.remove(self.declarations[i].id());
-        self.declarations_importance.remove(i);
-        self.declarations.remove(i);
+        let this = self.parsed_mut();
+        this.property_ids.remove(this.declarations[i].id());
+        this.declarations_importance.remove(i);
+        this.declarations.remove(i);
     }
 
     /// Clears all the declarations from this block.
     #[inline]
     pub fn clear(&mut self) {
-        self.declarations_importance.clear();
-        self.declarations.clear();
-        self.property_ids.clear();
+        // VIPER-PATCH(lazy-declaration-blocks): a deferred block clears
+        // without parsing its text.
+        *self.pending.get_mut() = None;
+        self.parsed = OnceLock::from(ParsedDeclarations::default());
     }
 
     /// <https://drafts.csswg.org/cssom/#dom-cssstyledeclaration-removeproperty>
@@ -963,7 +1078,7 @@ impl PropertyDeclarationBlock {
             Some(first_declaration),
             self.first_declaration_to_remove(property)
         );
-        debug_assert!(self.declarations[first_declaration]
+        debug_assert!(self.parsed().declarations[first_declaration]
             .id()
             .is_or_is_longhand_of(property));
 
@@ -977,7 +1092,7 @@ impl PropertyDeclarationBlock {
         let mut i = first_declaration;
         let mut len = self.len();
         while i < len {
-            if !self.declarations[i].id().is_longhand_of(shorthand) {
+            if !self.parsed().declarations[i].id().is_longhand_of(shorthand) {
                 i += 1;
                 continue;
             }
@@ -1001,7 +1116,7 @@ impl PropertyDeclarationBlock {
 
         // FIXME(emilio): Should this assert, or assert that the declaration is
         // the property we expect?
-        let declaration = match self.declarations.first() {
+        let declaration = match self.parsed().declarations.first() {
             Some(d) => d,
             None => return Err(fmt::Error),
         };
@@ -1064,23 +1179,22 @@ impl PropertyDeclarationBlock {
             declarations.push(animation_value.uncompute());
         }
 
-        PropertyDeclarationBlock {
+        Self::from_parsed(ParsedDeclarations {
             declarations,
             property_ids,
             declarations_importance: SmallBitVec::from_elem(len, false),
-            immutable: AtomicBool::new(false),
-        }
+        })
     }
 
     /// Returns true if the declaration block has a CSSWideKeyword for the given
     /// property.
     pub fn has_css_wide_keyword(&self, property: &PropertyId) -> bool {
         if let Err(longhand_or_custom) = property.as_shorthand() {
-            if !self.property_ids.contains(longhand_or_custom) {
+            if !self.parsed().property_ids.contains(longhand_or_custom) {
                 return false;
             }
         }
-        self.declarations.iter().any(|decl| {
+        self.parsed().declarations.iter().any(|decl| {
             decl.id().is_or_is_longhand_of(property) && decl.get_css_wide_keyword().is_some()
         })
     }
@@ -1167,7 +1281,7 @@ impl PropertyDeclarationBlock {
                 //     If all properties that map to shorthand are not present
                 //     in longhands, continue with the steps labeled shorthand
                 //     loop.
-                if !self.property_ids.contains_all_longhands(&longhands) {
+                if !self.parsed().property_ids.contains_all_longhands(&longhands) {
                     continue;
                 }
 
