@@ -107,8 +107,9 @@ STYLO-PIN-C adds `servo-scrollbars-margin-trim`, `servo-paged-media` and
 `servo-filter-url`, `text-spacing-trim-longhand` and `unknown-properties`
 to `stylo`; Viper's STYLE-THREAD-CACHES-IDLE-1 retires
 `thread-cache-miri-root` for `thread-cache-release` (`stylo`); Viper's
-STYLE-FIRST-PASS-COST-1 adds `sharing-parent-index` and brings back
-`var-parse-memo` (retired by STYLE-TRAVERSAL-COST-1's revert) to `stylo`.
+STYLE-FIRST-PASS-COST-1 adds `sharing-parent-index` and
+`eager-pseudo-skip` and brings back `var-parse-memo` (retired by
+STYLE-TRAVERSAL-COST-1's revert) to `stylo`.
 The other four directories equal the base commit's. V10b part 4a pins no new
 crate; on 2026-10-15 it checked the two crates it patches again, as above:
 the `.crate` SHA-256 of `selectors` 0.41.0 and `stylo` 0.22.0 still equals
@@ -231,8 +232,9 @@ apart from the packaging files.
 | `overflow-clip-margin-negative` | `stylo`: `values/specified/box.rs`, `values/computed/box.rs`, `properties/declaration_block.rs` (its test) | Standard: the CSSWG resolved on 2025-01-30 (w3c/csswg-drafts#11355) to "allow negative lengths in overflow-clip-margin, with the obvious effect", tested by WPT's `css/css-overflow/parsing/overflow-clip-margin.html` (`-10px`, `content-box -10px`, `calc(-50px)`) and the reftests `overflow-clip-margin-016`/`017`; upstream kept the older `<visual-box> \|\| <length [0,∞]>`, so a negative declaration was dropped and the cascaded value stayed (Viper #6119 measured 120 by 120 where Chrome 158 gives 100 by 100). The specified and computed offset is a `<length>` of either sign; the visual box, the serialization and the animation are upstream's | `stylo` `overflow_clip_margin_negative_tests`; Viper's `viper-style` `cascade` `fork_patches::overflow_clip_margin_negative::a_negative_overflow_clip_margin_computes` | Viper's own; no upstream report | Viper STYLE-OVERFLOW-CLIP-MARGIN-NEGATIVE-1 | 16 / 31 |
 | `keyframe-extrapolation` | `stylo`: `servo/animation.rs` (with its tests) | Standard: Web Animations 1 section 5.3.4 samples a keyframe effect at its transformed progress, which an easing such as `cubic-bezier(0, 1.83, 1, 1.83)` takes outside `[0, 1]`: before 0 the first keyframe interval and past 1 the last one extrapolate. Viper applies an effect's easing (`Element.animate()`) itself and wrote the result as the paused progress, which the sampler clamps to the end keyframe past 1 and fills (or drops) below 0, so `contain-intrinsic-size` from `20px 40px` to `30px 50px` at 1.5 read `30px 50px`, not `35px 55px` (WPT `css/css-sizing/contain-intrinsic-size/animation/contain-intrinsic-size-interpolation.html`, `css/css-viewport/animations/zoom-interpolation.html`; Viper #6347). CSS Animations already extrapolate, through a keyframe's timing function. `Animation::extrapolated_progress`, which the embedder sets on a paused animation that has a value, takes the sampler to that interval, each property's own, interpolated past its end with its start keyframe's easing; every type's `Animate` decides its value, as for CSS Animations | `stylo` `servo::animation::keyframe_extrapolation_tests`; Viper's `viper-style` `animation::script::tests::an_overshooting_easing_extrapolates_the_keyframes` | Not offered: upstream's AI usage policy forbids LLM-written code and prose; Viper's own, no upstream report | Viper WEB-ANIMATIONS-KEYFRAME-EXTRAPOLATION-1 | 63 / 85 |
 | `thread-cache-release` | `stylo`: `thread_cache.rs` (new, with its tests), `bloom.rs`, `sharing/mod.rs`, `lib.rs` | Memory: upstream leaks its bloom filter and style-sharing cache (`Box::leak` behind a thread-local `&'static`), 34.2 KiB a thread, once per thread that styles, because a thread pool's workers may not run thread-local destructors. An embedder that styles on many threads holds them all while idle (Viper #6300: 15 to 17 threads on the heavy pages, 0.4 to 0.6 MiB), and the caches of every thread that exits stay leaked (17 retired frame threads on one page, 582 KiB; about 28 KiB per navigation). Each thread's two caches sit in slots its thread-local holds and a process registry holds weakly: a take moves the cache out (making it when the slot is empty) and its guard puts it back, the thread's exit frees them, and `thread_cache::release_idle` frees from any thread every cache no traversal holds. A second take on one thread makes its own cache instead of panicking. Replaces `thread-cache-miri-root` (section "Retired patches"): nothing is leaked, so Miri's leak check needs no exemption | `stylo` `thread_cache::tests`; Viper's `viper-style` `cascade` `fork_patches::thread_cache_release` and the gate step `miri` | Viper's own; no upstream report | Viper STYLE-THREAD-CACHES-IDLE-1 | 160 / 67 |
-| `sharing-parent-index` | `stylo`: `sharing/by_parent.rs` (new, with its tests), `sharing/mod.rs`, `sharing/checks.rs` | Performance: a style can be shared only between elements whose parents hold the same style `Arc`, and most candidates of the style-sharing cache fail that test: 126,608 of 156,573 on a page of 16,142 elements, where the sharing lookup was 28% of the first style (Viper #6784). Upstream's list linked the candidates, so each miss loaded one, and each candidate that passed had both parents found and borrowed again and its state asked of the tree again. The candidates' parent-style addresses now lie in one small array that both lookups (`share_style_if_possible`, `lookup_by_rules`) walk first, and an element's parent, state and animations are read once per target and kept with a candidate. The order of the tests, the hit moved to the front and the candidate evicted are upstream's, so the same elements share | `stylo` `sharing::by_parent::tests`; Viper's `viper-style` `cascade` `fork_patches::sharing_parent_index` | Viper's own; no upstream report | Viper STYLE-FIRST-PASS-COST-1 | 178 / 63 |
-| `var-parse-memo` | `stylo`: `substitution_memo.rs` (new, with its tests), `properties/mod.rs`, `driver.rs`, `lib.rs` | Performance: every element a `var()` declaration applies to substituted the value and parsed the resulting text again; on a page of 16,142 elements 6,041 substitutions took 6.5% of the first style, most of it that parse (Viper #6784). The parse of a substituted text is a pure function of the text, the longhand or the shorthand it came from, the declaration's URL data and the quirks mode (the `ParserContext`'s only varying inputs), so within one traversal its outcome is remembered, keyed by those: at most 1,024 outcomes of texts of at most 512 bytes. The memo and its storage are freed when the traversal ends, unwinding included; outside one, and for a text with `attr()`-tainted ranges, every text is parsed. Builds with debug assertions, or the feature `keep-old-style-checked`, parse a remembered text again and require the same outcome. Its first form (section "Retired patches") stayed resident between traversals | `stylo` `substitution_memo::tests`; Viper's `viper-style` `cascade` `fork_patches::var_parse_memo` | Viper's own; no upstream report | Viper STYLE-FIRST-PASS-COST-1 | 243 / 87 |
+| `sharing-parent-index` | `stylo`: `sharing/by_parent.rs` (new, with its tests), `sharing/mod.rs`, `sharing/checks.rs` | Performance: a style can be shared only between elements whose parents hold the same style `Arc`, and most candidates of the style-sharing cache fail that test: 126,608 of 156,573 on a page of 16,142 elements, where the sharing lookup was 28% of the first style (Viper #6784). Upstream's list linked the candidates, so each miss loaded one, and each candidate that passed had both parents found and borrowed again and its state asked of the tree again. The candidates' parent-style addresses now lie in one small array that both lookups (`share_style_if_possible`, `lookup_by_rules`) walk first, and an element's parent, state and animations are read once per target and kept with a candidate. The order of the tests, the hit moved to the front and the candidate evicted are upstream's, so the same elements share | `stylo` `sharing::by_parent::tests`; Viper's `viper-style` `cascade` `fork_patches::sharing_parent_index` | Viper's own; no upstream report | Viper STYLE-FIRST-PASS-COST-1 | 178 / 74 |
+| `var-parse-memo` | `stylo`: `substitution_memo.rs` (new, with its tests), `properties/mod.rs`, `driver.rs`, `lib.rs` | Performance: every element a `var()` declaration applies to substituted the value and parsed the resulting text again; on a page of 16,142 elements 6,041 substitutions took 6.5% of the first style, most of it that parse (Viper #6784). The parse of a substituted text is a pure function of the text, the longhand or the shorthand it came from, the declaration's URL data and the quirks mode (the `ParserContext`'s only varying inputs), so within one traversal its outcome is remembered, keyed by those: at most 1,024 outcomes of texts of at most 512 bytes. The memo and its storage are freed when the traversal ends, unwinding included; outside one, and for a text with `attr()`-tainted ranges, every text is parsed. Builds with debug assertions, or the feature `keep-old-style-checked`, parse a remembered text again and require the same outcome. Its first form (section "Retired patches") stayed resident between traversals | `stylo` `substitution_memo::tests`; Viper's `viper-style` `cascade` `fork_patches::var_parse_memo` | Viper's own; no upstream report | Viper STYLE-FIRST-PASS-COST-1 | 254 / 76 |
+| `eager-pseudo-skip` | `stylo`: `style_resolver.rs` (with its tests), `stylist.rs` | Performance: a servo build matches five eager pseudo-elements for every matched element and cascades each one some rule matches, then drops a `::before` or `::after` whose `content` generates nothing. A sheet that names every `::before` and `::after` (`*, ::before, ::after { … }`) so has a style computed and dropped for almost every element: 1,322 of 1,356 pseudo-element cascades on a measured page, and 62 to 98% of the matchings found no rule (Viper #6784). A `::before` or `::after` is now dropped before its cascade when every `content` its rules declare, at any origin and importance, is written `none` or `normal`; and a pseudo-element that no rule applying to the element names is not matched unless it has its own animations. A caller that forces the pseudo-elements gets every style as before. Builds with debug assertions, or the feature `keep-old-style-checked`, cascade each dropped one and require no content | `stylo` `style_resolver::eager_pseudo_skip_tests`; Viper's `viper-style` `cascade` `fork_patches::eager_pseudo_skip` | Viper's own; no upstream report | Viper STYLE-FIRST-PASS-COST-1 | 121 / 59 |
 "Lines" counts added lines in the patched file, comments included, above
 and inside the test module. The `miri` proof is Viper's gate step `miri`, which runs
 `viper-style`'s API tests (selectors over Viper's DOM, through these thin
@@ -4393,6 +4395,60 @@ Problem, change, every spot, the Miri commands and the before/after results:
   every computed style of three corpus pages, and the heap after a pass,
   with and without the patch.
 - **Commands.** `cargo test -p stylo --features servo --lib substitution`.
+- **Upstream.** Not offered: upstream's AI usage policy forbids
+  LLM-written code and prose. Viper's own; no upstream report.
+
+## Patch `eager-pseudo-skip`
+
+- **Problem.** `StyleResolverForElement::resolve_style` matches each of the
+  five eager pseudo-elements (`::after`, `::before`, `::selection`,
+  `::first-letter`, `::first-line`) for every element it resolves, and
+  cascades each one that has a rule. It then drops a `::before` or
+  `::after` that `eager_pseudo_is_definitely_not_generated`: with no
+  `content`, or `display: none`. On the measured pages 62 to 98% of the
+  matchings found no rule, and on one, whose reset sheet names every
+  `::before` and `::after`, 1,322 of 1,356 pseudo-element cascades were
+  dropped (Viper #6784).
+- **Change, the cascade.** `resolve_pseudo_style` asks
+  `content_generates_nothing` of the matched rule node: every declaration of
+  `content` in the node and its ancestors, so at every origin, importance
+  and layer and in the pseudo-element's own animations, is the keyword
+  `none` or `normal`, or there is none. Then no cascade order can give it
+  content, and the pseudo-element is dropped at once. A value that only the
+  cascade can tell (`var()`, `attr()`, `inherit`, `revert` and every other
+  CSS-wide keyword) or an overridden string is cascaded as before.
+- **Change, the matching.** `CascadeData` keeps the eager pseudo-elements
+  that its rules name (`eager_pseudos_with_rules`: normal, `:host`,
+  `::slotted()` and `::part()` rules), set as each rule is added and cleared
+  with the rules. `Stylist::eager_pseudos_with_rules` joins those of the
+  user-agent, user and author data and of each shadow tree whose rules reach
+  the element. `resolve_style` matches only the pseudo-elements named there
+  and those with an animation rule of their own.
+- **What does not change.** Which pseudo-elements get a style, except one:
+  a `::before` or `::after` with no `content` whose `display` depends on the
+  inherited style was kept, though it generates nothing, and is now dropped.
+  A resolver made with `PseudoElementResolution::Force`, which an embedder's
+  `getComputedStyle` uses, skips no cascade.
+- **Checked mode.** In builds with debug assertions, and with the feature
+  `keep-old-style-checked`, a dropped pseudo-element is cascaded and must
+  have a `content` that generates nothing (a mismatch is reported through
+  `keep_old_style::checked`).
+- **Spots.** `style/style_resolver.rs` (`content_generates_nothing`,
+  `resolve_style`, `resolve_pseudo_style`, `check_generates_nothing`, its
+  tests); `style/stylist.rs` (`CascadeData::eager_pseudos_with_rules`,
+  `Stylist::eager_pseudos_with_rules`).
+- **Fork tests.** `style_resolver::eager_pseudo_skip_tests`: no `content`,
+  `none` and `normal` in user-agent and author rules, important ones
+  included, generate nothing; twelve other values, overridden by order or by
+  importance or not, and `all`, are left to the cascade.
+- **Viper proof.** `viper-style`'s `cascade`
+  `fork_patches::eager_pseudo_skip`: under a reset sheet only a `::before`
+  with content generates a box; a dropped one answers a read on demand with
+  its rules' values, and `::marker` answers as before; a rule added later
+  generates the box and changes the read. Viper #6784 also compared every
+  computed style and every generated `::before` and `::after` of three
+  corpus pages.
+- **Commands.** `cargo test -p stylo --features servo --lib eager_pseudo`.
 - **Upstream.** Not offered: upstream's AI usage policy forbids
   LLM-written code and prose. Viper's own; no upstream report.
 
