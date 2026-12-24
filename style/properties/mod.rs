@@ -1670,56 +1670,58 @@ impl UnparsedValue {
         // whether you want to do this!
         //
         // FIXME(emilio): ParsingMode is slightly fishy...
-        let context = ParserContext::new(
-            Origin::Author,
-            &self.variable_value.url_data,
-            None,
-            ParsingMode::DEFAULT,
-            computed_context.quirks_mode,
-            /* namespaces = */ Default::default(),
-            None,
-            None,
-            attr_taint,
-        );
-
-        let mut input = Parser::new(&css);
-        input.skip_whitespace();
-
-        if let Ok(keyword) = input.try_parse(CSSWideKeyword::parse) {
-            return Cow::Owned(PropertyDeclaration::css_wide_keyword(longhand_id, keyword));
-        }
-
-        let shorthand = match self.from_shorthand {
-            None => {
-                return match input.parse_entirely(|input| longhand_id.parse_value(&context, input))
-                {
-                    Ok(decl) => Cow::Owned(decl),
-                    Err(..) => invalid_at_computed_value_time(),
-                }
-            },
-            Some(shorthand) => shorthand,
+        // VIPER-PATCH(var-parse-memo): the parse of the substituted text is a
+        // pure function of the text, the longhand or shorthand, the URL data
+        // and the quirks mode, so one parse serves every element that
+        // substitutes the same text (`crate::substitution_memo`); a text with
+        // attr()-tainted ranges is parsed each time.
+        let quirks_mode = computed_context.quirks_mode;
+        let url_data = &self.variable_value.url_data;
+        let from_shorthand = self.from_shorthand;
+        let parse = || {
+            let context = ParserContext::new(
+                Origin::Author,
+                url_data,
+                None,
+                ParsingMode::DEFAULT,
+                quirks_mode,
+                /* namespaces = */ Default::default(),
+                None,
+                None,
+                attr_taint.clone(),
+            );
+            parse_substituted(&css, longhand_id, from_shorthand, &context)
         };
-
-        let mut decls = SourcePropertyDeclaration::default();
-        // parse_into takes care of doing `parse_entirely` for us.
-        if shorthand
-            .parse_into(&mut decls, &context, &mut input)
-            .is_err()
-        {
-            return invalid_at_computed_value_time();
-        }
-
-        for declaration in decls.declarations.drain(..) {
-            let longhand = declaration.id().as_longhand().unwrap();
-            if longhand.is_logical() {
-                let writing_mode = computed_context.builder.writing_mode;
-                shorthand_cache.insert(
-                    (shorthand, longhand.to_physical(writing_mode)),
-                    declaration.clone(),
-                );
-            }
-            shorthand_cache.insert((shorthand, longhand), declaration);
-        }
+        let outcome = if attr_taint.is_empty() {
+            crate::substitution_memo::outcome(&css, longhand_id, from_shorthand, url_data, quirks_mode, parse)
+        } else {
+            parse()
+        };
+        use crate::substitution_memo::Outcome;
+        let shorthand = match (outcome, from_shorthand) {
+            (Outcome::Keyword(keyword), _) => {
+                return Cow::Owned(PropertyDeclaration::css_wide_keyword(longhand_id, keyword))
+            },
+            (Outcome::Longhand(Some(decl)), _) => return Cow::Owned(decl),
+            (Outcome::Longhand(None), _) | (Outcome::Shorthand(None), _) => {
+                return invalid_at_computed_value_time()
+            },
+            (Outcome::Shorthand(Some(decls)), Some(shorthand)) => {
+                for declaration in decls {
+                    let longhand = declaration.id().as_longhand().unwrap();
+                    if longhand.is_logical() {
+                        let writing_mode = computed_context.builder.writing_mode;
+                        shorthand_cache.insert(
+                            (shorthand, longhand.to_physical(writing_mode)),
+                            declaration.clone(),
+                        );
+                    }
+                    shorthand_cache.insert((shorthand, longhand), declaration);
+                }
+                shorthand
+            },
+            (Outcome::Shorthand(Some(_)), None) => return invalid_at_computed_value_time(),
+        };
 
         let key = (shorthand, longhand_id);
         match shorthand_cache.get(&key) {
@@ -1739,6 +1741,35 @@ impl UnparsedValue {
         }
     }
 }
+// VIPER-PATCH(var-parse-memo): the parse of a substituted text, as
+// `UnparsedValue::substitute_variables` did it inline.
+fn parse_substituted(
+    css: &str,
+    longhand_id: LonghandId,
+    from_shorthand: Option<ShorthandId>,
+    context: &ParserContext,
+) -> crate::substitution_memo::Outcome {
+    use crate::substitution_memo::Outcome;
+    let mut input = Parser::new(css);
+    input.skip_whitespace();
+    if let Ok(keyword) = input.try_parse(CSSWideKeyword::parse) {
+        return Outcome::Keyword(keyword);
+    }
+    let Some(shorthand) = from_shorthand else {
+        return Outcome::Longhand(
+            input
+                .parse_entirely(|input| longhand_id.parse_value(context, input))
+                .ok(),
+        );
+    };
+    let mut decls = SourcePropertyDeclaration::default();
+    // parse_into takes care of doing `parse_entirely` for us.
+    if shorthand.parse_into(&mut decls, context, &mut input).is_err() {
+        return Outcome::Shorthand(None);
+    }
+    Outcome::Shorthand(Some(decls.declarations.drain(..).collect()))
+}
+
 /// A parsed all-shorthand value.
 pub enum AllShorthand {
     /// Not present.

@@ -97,6 +97,8 @@ where
     let root = token
         .traversal_root()
         .expect("Should've ensured we needed to traverse");
+    // VIPER-PATCH(var-parse-memo): the parses remembered until this returns.
+    let _memo = crate::substitution_memo::Traversal::enter();
 
     let report_stats = should_report_statistics();
     let dump_stats = traversal.shared_context().options.dump_style_statistics;

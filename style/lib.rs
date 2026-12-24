@@ -122,6 +122,8 @@ pub mod style_resolver;
 pub mod stylesheet_set;
 pub mod stylesheets;
 pub mod stylist;
+// VIPER-PATCH(var-parse-memo): a substituted text's parse, remembered.
+pub mod substitution_memo;
 pub mod thread_state;
 // VIPER-PATCH(thread-cache-release): the releasable per-thread caches.
 pub mod thread_cache;

@@ -107,7 +107,8 @@ STYLO-PIN-C adds `servo-scrollbars-margin-trim`, `servo-paged-media` and
 `servo-filter-url`, `text-spacing-trim-longhand` and `unknown-properties`
 to `stylo`; Viper's STYLE-THREAD-CACHES-IDLE-1 retires
 `thread-cache-miri-root` for `thread-cache-release` (`stylo`); Viper's
-STYLE-FIRST-PASS-COST-1 adds `sharing-parent-index` to `stylo`.
+STYLE-FIRST-PASS-COST-1 adds `sharing-parent-index` and brings back
+`var-parse-memo` (retired by STYLE-TRAVERSAL-COST-1's revert) to `stylo`.
 The other four directories equal the base commit's. V10b part 4a pins no new
 crate; on 2026-10-15 it checked the two crates it patches again, as above:
 the `.crate` SHA-256 of `selectors` 0.41.0 and `stylo` 0.22.0 still equals
@@ -231,6 +232,7 @@ apart from the packaging files.
 | `keyframe-extrapolation` | `stylo`: `servo/animation.rs` (with its tests) | Standard: Web Animations 1 section 5.3.4 samples a keyframe effect at its transformed progress, which an easing such as `cubic-bezier(0, 1.83, 1, 1.83)` takes outside `[0, 1]`: before 0 the first keyframe interval and past 1 the last one extrapolate. Viper applies an effect's easing (`Element.animate()`) itself and wrote the result as the paused progress, which the sampler clamps to the end keyframe past 1 and fills (or drops) below 0, so `contain-intrinsic-size` from `20px 40px` to `30px 50px` at 1.5 read `30px 50px`, not `35px 55px` (WPT `css/css-sizing/contain-intrinsic-size/animation/contain-intrinsic-size-interpolation.html`, `css/css-viewport/animations/zoom-interpolation.html`; Viper #6347). CSS Animations already extrapolate, through a keyframe's timing function. `Animation::extrapolated_progress`, which the embedder sets on a paused animation that has a value, takes the sampler to that interval, each property's own, interpolated past its end with its start keyframe's easing; every type's `Animate` decides its value, as for CSS Animations | `stylo` `servo::animation::keyframe_extrapolation_tests`; Viper's `viper-style` `animation::script::tests::an_overshooting_easing_extrapolates_the_keyframes` | Not offered: upstream's AI usage policy forbids LLM-written code and prose; Viper's own, no upstream report | Viper WEB-ANIMATIONS-KEYFRAME-EXTRAPOLATION-1 | 63 / 85 |
 | `thread-cache-release` | `stylo`: `thread_cache.rs` (new, with its tests), `bloom.rs`, `sharing/mod.rs`, `lib.rs` | Memory: upstream leaks its bloom filter and style-sharing cache (`Box::leak` behind a thread-local `&'static`), 34.2 KiB a thread, once per thread that styles, because a thread pool's workers may not run thread-local destructors. An embedder that styles on many threads holds them all while idle (Viper #6300: 15 to 17 threads on the heavy pages, 0.4 to 0.6 MiB), and the caches of every thread that exits stay leaked (17 retired frame threads on one page, 582 KiB; about 28 KiB per navigation). Each thread's two caches sit in slots its thread-local holds and a process registry holds weakly: a take moves the cache out (making it when the slot is empty) and its guard puts it back, the thread's exit frees them, and `thread_cache::release_idle` frees from any thread every cache no traversal holds. A second take on one thread makes its own cache instead of panicking. Replaces `thread-cache-miri-root` (section "Retired patches"): nothing is leaked, so Miri's leak check needs no exemption | `stylo` `thread_cache::tests`; Viper's `viper-style` `cascade` `fork_patches::thread_cache_release` and the gate step `miri` | Viper's own; no upstream report | Viper STYLE-THREAD-CACHES-IDLE-1 | 160 / 67 |
 | `sharing-parent-index` | `stylo`: `sharing/by_parent.rs` (new, with its tests), `sharing/mod.rs`, `sharing/checks.rs` | Performance: a style can be shared only between elements whose parents hold the same style `Arc`, and most candidates of the style-sharing cache fail that test: 126,608 of 156,573 on a page of 16,142 elements, where the sharing lookup was 28% of the first style (Viper #6784). Upstream's list linked the candidates, so each miss loaded one, and each candidate that passed had both parents found and borrowed again and its state asked of the tree again. The candidates' parent-style addresses now lie in one small array that both lookups (`share_style_if_possible`, `lookup_by_rules`) walk first, and an element's parent, state and animations are read once per target and kept with a candidate. The order of the tests, the hit moved to the front and the candidate evicted are upstream's, so the same elements share | `stylo` `sharing::by_parent::tests`; Viper's `viper-style` `cascade` `fork_patches::sharing_parent_index` | Viper's own; no upstream report | Viper STYLE-FIRST-PASS-COST-1 | 178 / 63 |
+| `var-parse-memo` | `stylo`: `substitution_memo.rs` (new, with its tests), `properties/mod.rs`, `driver.rs`, `lib.rs` | Performance: every element a `var()` declaration applies to substituted the value and parsed the resulting text again; on a page of 16,142 elements 6,041 substitutions took 6.5% of the first style, most of it that parse (Viper #6784). The parse of a substituted text is a pure function of the text, the longhand or the shorthand it came from, the declaration's URL data and the quirks mode (the `ParserContext`'s only varying inputs), so within one traversal its outcome is remembered, keyed by those: at most 1,024 outcomes of texts of at most 512 bytes. The memo and its storage are freed when the traversal ends, unwinding included; outside one, and for a text with `attr()`-tainted ranges, every text is parsed. Builds with debug assertions, or the feature `keep-old-style-checked`, parse a remembered text again and require the same outcome. Its first form (section "Retired patches") stayed resident between traversals | `stylo` `substitution_memo::tests`; Viper's `viper-style` `cascade` `fork_patches::var_parse_memo` | Viper's own; no upstream report | Viper STYLE-FIRST-PASS-COST-1 | 243 / 87 |
 "Lines" counts added lines in the patched file, comments included, above
 and inside the test module. The `miri` proof is Viper's gate step `miri`, which runs
 `viper-style`'s API tests (selectors over Viper's DOM, through these thin
@@ -4344,6 +4346,56 @@ Problem, change, every spot, the Miri commands and the before/after results:
 - **Upstream.** Not offered: upstream's AI usage policy forbids
   LLM-written code and prose. Viper's own; no upstream report.
 
+## Patch `var-parse-memo`
+
+- **Problem.** `UnparsedValue::substitute_variables` substitutes a `var()`
+  declaration's references for each element it applies to, then parses the
+  resulting text for the longhand (or its shorthand). Elements that share
+  the referenced values parse the same text again and again: on a page of
+  16,142 elements 6,041 substitutions took 6.5% of the first style, 4.6
+  points of it parsing (Viper #6784).
+- **Change.** The parse moves into `parse_substituted`, and its outcome (a
+  CSS-wide keyword, the longhand's declaration, or the shorthand's
+  declarations, each possibly invalid) is remembered in `substitution_memo`
+  for the rest of the traversal. The key is the substituted text, the
+  longhand (or the shorthand), the URL data's `Arc` (kept beside the outcome
+  and compared by address) and the quirks mode: the parser context's only
+  inputs that vary (origin, rule type and parsing mode are fixed). Every
+  input the substitution read is in the text. A text with `attr()`-tainted
+  ranges is parsed each time, as its taint is a parser input. A shorthand's
+  remembered declarations fill the element's shorthand cache as before,
+  logical longhands mapped by its writing mode.
+- **Its memory.** `driver::traverse_dom` holds a `Traversal` guard; the memo
+  exists only while the outermost guard of the thread lives, and its drop,
+  unwinding included, frees the outcomes and their storage. During a
+  traversal it holds at most `MAX_OUTCOMES` (1,024) outcomes of texts of at
+  most `MAX_TEXT` (512) bytes; further ones are parsed each time. Styles
+  computed on demand, between traversals, and a thread pool's workers
+  remember nothing. The patch's first form was emptied at each traversal's
+  start instead, so it stayed resident between them and was reverted
+  (section "Retired patches").
+- **Checked mode.** In builds with debug assertions, and with the feature
+  `keep-old-style-checked`, a remembered text is parsed again and the two
+  outcomes must be equal (a mismatch is reported through
+  `keep_old_style::checked`).
+- **Spots.** `style/substitution_memo.rs` (new, with its tests),
+  `style/properties/mod.rs` (`substitute_variables` and
+  `parse_substituted`), `style/driver.rs` (`traverse_dom`), `style/lib.rs`.
+- **Fork tests.** `substitution_memo::tests`: a traversal's end, a panic's
+  included, forgets every outcome and its storage, and nothing is remembered
+  outside one; every input of the parse is in the key; the number and the
+  length of the remembered texts are bounded.
+- **Viper proof.** `viper-style`'s `cascade` `fork_patches::var_parse_memo`:
+  elements that substitute one text get its values as the referenced
+  properties change; nothing is remembered between restyles, a style
+  computed on demand included; one text under two base URLs, and in a quirks
+  and a standards document, is parsed for each. Viper #6784 also compared
+  every computed style of three corpus pages, and the heap after a pass,
+  with and without the patch.
+- **Commands.** `cargo test -p stylo --features servo --lib substitution`.
+- **Upstream.** Not offered: upstream's AI usage policy forbids
+  LLM-written code and prose. Viper's own; no upstream report.
+
 ## Retired patches
 
 Patches that left this branch. Their code is gone from the branch head;
@@ -4355,7 +4407,7 @@ the commits that carried them stay, as every pinned commit does.
 | `chrome-value-parsing` | STY-FORK-2 | It hard-coded Chrome 154's extra spellings and refusals in servo builds through the derives; they are now the embedder's lists, per parse, and the standard parts are their own patches | `36cc25a7` | `value-grammar-options` (the lists; Chrome's are the Chrome 154 provider's) and `servo-scripting-media-feature` |
 | `chrome-selector-names` | STY-FORK-3b | It hard-coded Chrome 154's pseudo-class and pseudo-element names, argument grammars and author-sheet refusals as servo's answers without a hook; they are now an embedder's `SelectorNames`, per parse | `592db556` | `selector-names-hook` (Viper's Basic table, or Chrome 154's in the Chrome 154 provider) |
 | `chrome-after-pseudo-element` | STY-FORK-3b | Its `stylo` half hard-coded Chrome 154's table of what may follow each pseudo-element as servo's answer without a hook; its generic `selectors` half stays | `592db556` | `selectors-after-pseudo-element-hook` (the two `Parser` hooks) and `selector-names-hook` (`valid_after`) |
-| `var-parse-memo` | STYLE-TRAVERSAL-COST-1 (its revert, Viper #6123) | Its memo was emptied at each traversal's start, so up to 4,096 parsed outcomes and the URL data they hold stayed resident between traversals: Viper's article capture PSS rose about 1 MiB after the move (Viper #5963's merge round); a re-land empties it at each traversal's end | `b9f9097c` | none yet |
+| `var-parse-memo` | STYLE-TRAVERSAL-COST-1 (its revert, Viper #6123) | Its memo was emptied at each traversal's start, so up to 4,096 parsed outcomes and the URL data they hold stayed resident between traversals: Viper's article capture PSS rose about 1 MiB after the move (Viper #5963's merge round); a re-land empties it at each traversal's end | `b9f9097c` | `var-parse-memo` of STYLE-FIRST-PASS-COST-1, which frees its memo at the traversal's end |
 | `custom-map-reuse` | STYLE-TRAVERSAL-COST-1 (its revert, Viper #6123) | Reverted with `var-parse-memo`, as the one fork move it came in | `b9f9097c` | none yet |
 | `thread-cache-miri-root` | STYLE-THREAD-CACHES-IDLE-1 | It registered the two leaked per-thread caches with Miri as static roots so that Miri's leak check passed; `thread-cache-release` frees them (at a thread's exit and at an embedder's idle release), so nothing is left to exempt | `3dc125a3` | `thread-cache-release` |
 
