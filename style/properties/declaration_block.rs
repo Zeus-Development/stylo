@@ -1085,6 +1085,24 @@ impl PropertyDeclarationBlock {
         })
     }
 
+    /// The longhands of `shorthand`, if this block declares every one of them.
+    ///
+    /// VIPER-PATCH(shorthand-early-out): it stops at the first longhand the
+    /// block does not declare. Almost every longhand maps to `all`, whose
+    /// hundreds of longhands few blocks hold.
+    fn all_longhands_of(&self, shorthand: ShorthandId) -> Option<LonghandIdSet> {
+        // TODO(emilio): This could just index in an array if we remove
+        // pref-controlled longhands.
+        let mut longhands = LonghandIdSet::new();
+        for longhand in shorthand.longhands() {
+            if !self.contains(PropertyDeclarationId::Longhand(longhand)) {
+                return None;
+            }
+            longhands.insert(longhand);
+        }
+        Some(longhands)
+    }
+
     /// Like the method on ToCss, but without the type parameter to avoid
     /// accidentally monomorphizing this large function multiple times for
     /// different writers.
@@ -1153,23 +1171,17 @@ impl PropertyDeclarationBlock {
                 //     that are not in already serialized and have a property
                 //     name that maps to one of the shorthand properties in
                 //     shorthands.
-                let longhands = {
-                    // TODO(emilio): This could just index in an array if we
-                    // remove pref-controlled longhands.
-                    let mut ids = LonghandIdSet::new();
-                    for longhand in shorthand.longhands() {
-                        ids.insert(longhand);
-                    }
-                    ids
-                };
-
+                //
                 // Step 3.4.2
                 //     If all properties that map to shorthand are not present
                 //     in longhands, continue with the steps labeled shorthand
                 //     loop.
-                if !self.property_ids.contains_all_longhands(&longhands) {
+                //
+                // VIPER-PATCH(shorthand-early-out): both steps stop at the
+                // first longhand this block does not declare.
+                let Some(longhands) = self.all_longhands_of(shorthand) else {
                     continue;
-                }
+                };
 
                 // Step 3.4.3:
                 //     Let current longhands be an empty array.
@@ -3204,6 +3216,56 @@ mod overflow_clip_margin_negative_tests {
         }
         for css in ["calc(100% - 50px)", "margin-box", "-10px -10px", "10%"] {
             assert_eq!(declared("overflow-clip-margin", css), None, "{css}");
+        }
+    }
+}
+
+// VIPER-PATCH(shorthand-early-out): the patch's fork tests.
+#[cfg(test)]
+mod shorthand_early_out_tests {
+    use super::{Importance, PropertyDeclarationBlock};
+    use crate::properties::{
+        property_counts, CSSWideKeyword, LonghandId, LonghandIdSet, NonCustomPropertyId,
+        PropertyDeclaration, ShorthandId,
+    };
+
+    /// Every shorthand, `all` and the legacy ones included.
+    fn shorthands() -> Vec<ShorthandId> {
+        (property_counts::LONGHANDS..property_counts::LONGHANDS_AND_SHORTHANDS)
+            .map(|id| NonCustomPropertyId(id as u16))
+            .map(|id| id.longhand_or_shorthand().unwrap_err())
+            .collect()
+    }
+
+    fn block(longhands: impl Iterator<Item = LonghandId>) -> PropertyDeclarationBlock {
+        let mut block = PropertyDeclarationBlock::new();
+        for id in longhands {
+            let inherit = PropertyDeclaration::css_wide_keyword(id, CSSWideKeyword::Inherit);
+            block.push(inherit, Importance::Normal);
+        }
+        block
+    }
+
+    #[test]
+    fn a_shorthand_is_held_only_with_every_longhand() {
+        let shorthands = shorthands();
+        assert_eq!(shorthands.len(), property_counts::SHORTHANDS);
+        for shorthand in shorthands {
+            let longhands: Vec<_> = shorthand.longhands().collect();
+            let mut set = LonghandIdSet::new();
+            longhands.iter().for_each(|id| set.insert(*id));
+            let whole = block(longhands.iter().copied());
+            let held = whole.all_longhands_of(shorthand);
+            assert!(held.is_some_and(|held| held == set), "{shorthand:?}");
+            for missing in [0, longhands.len() / 2, longhands.len().saturating_sub(1)] {
+                let Some(missing) = longhands.get(missing) else {
+                    continue;
+                };
+                let part = block(longhands.iter().copied().filter(|id| id != missing));
+                let full_check = part.property_ids().contains_all_longhands(&set);
+                assert!(!full_check, "{shorthand:?} without {missing:?}");
+                assert!(part.all_longhands_of(shorthand).is_none(), "{shorthand:?}");
+            }
         }
     }
 }
