@@ -106,7 +106,8 @@ STYLO-PIN-C adds `servo-scrollbars-margin-trim`, `servo-paged-media` and
 `servo-math-display`, `servo-math-fonts`, `servo-preserve-spaces`,
 `servo-filter-url`, `text-spacing-trim-longhand` and `unknown-properties`
 to `stylo`; Viper's STYLE-THREAD-CACHES-IDLE-1 retires
-`thread-cache-miri-root` for `thread-cache-release` (`stylo`).
+`thread-cache-miri-root` for `thread-cache-release` (`stylo`); Viper's
+STYLE-FIRST-PASS-COST-1 adds `sharing-parent-index` to `stylo`.
 The other four directories equal the base commit's. V10b part 4a pins no new
 crate; on 2026-10-15 it checked the two crates it patches again, as above:
 the `.crate` SHA-256 of `selectors` 0.41.0 and `stylo` 0.22.0 still equals
@@ -229,6 +230,7 @@ apart from the packaging files.
 | `overflow-clip-margin-negative` | `stylo`: `values/specified/box.rs`, `values/computed/box.rs`, `properties/declaration_block.rs` (its test) | Standard: the CSSWG resolved on 2025-01-30 (w3c/csswg-drafts#11355) to "allow negative lengths in overflow-clip-margin, with the obvious effect", tested by WPT's `css/css-overflow/parsing/overflow-clip-margin.html` (`-10px`, `content-box -10px`, `calc(-50px)`) and the reftests `overflow-clip-margin-016`/`017`; upstream kept the older `<visual-box> \|\| <length [0,∞]>`, so a negative declaration was dropped and the cascaded value stayed (Viper #6119 measured 120 by 120 where Chrome 158 gives 100 by 100). The specified and computed offset is a `<length>` of either sign; the visual box, the serialization and the animation are upstream's | `stylo` `overflow_clip_margin_negative_tests`; Viper's `viper-style` `cascade` `fork_patches::overflow_clip_margin_negative::a_negative_overflow_clip_margin_computes` | Viper's own; no upstream report | Viper STYLE-OVERFLOW-CLIP-MARGIN-NEGATIVE-1 | 16 / 31 |
 | `keyframe-extrapolation` | `stylo`: `servo/animation.rs` (with its tests) | Standard: Web Animations 1 section 5.3.4 samples a keyframe effect at its transformed progress, which an easing such as `cubic-bezier(0, 1.83, 1, 1.83)` takes outside `[0, 1]`: before 0 the first keyframe interval and past 1 the last one extrapolate. Viper applies an effect's easing (`Element.animate()`) itself and wrote the result as the paused progress, which the sampler clamps to the end keyframe past 1 and fills (or drops) below 0, so `contain-intrinsic-size` from `20px 40px` to `30px 50px` at 1.5 read `30px 50px`, not `35px 55px` (WPT `css/css-sizing/contain-intrinsic-size/animation/contain-intrinsic-size-interpolation.html`, `css/css-viewport/animations/zoom-interpolation.html`; Viper #6347). CSS Animations already extrapolate, through a keyframe's timing function. `Animation::extrapolated_progress`, which the embedder sets on a paused animation that has a value, takes the sampler to that interval, each property's own, interpolated past its end with its start keyframe's easing; every type's `Animate` decides its value, as for CSS Animations | `stylo` `servo::animation::keyframe_extrapolation_tests`; Viper's `viper-style` `animation::script::tests::an_overshooting_easing_extrapolates_the_keyframes` | Not offered: upstream's AI usage policy forbids LLM-written code and prose; Viper's own, no upstream report | Viper WEB-ANIMATIONS-KEYFRAME-EXTRAPOLATION-1 | 63 / 85 |
 | `thread-cache-release` | `stylo`: `thread_cache.rs` (new, with its tests), `bloom.rs`, `sharing/mod.rs`, `lib.rs` | Memory: upstream leaks its bloom filter and style-sharing cache (`Box::leak` behind a thread-local `&'static`), 34.2 KiB a thread, once per thread that styles, because a thread pool's workers may not run thread-local destructors. An embedder that styles on many threads holds them all while idle (Viper #6300: 15 to 17 threads on the heavy pages, 0.4 to 0.6 MiB), and the caches of every thread that exits stay leaked (17 retired frame threads on one page, 582 KiB; about 28 KiB per navigation). Each thread's two caches sit in slots its thread-local holds and a process registry holds weakly: a take moves the cache out (making it when the slot is empty) and its guard puts it back, the thread's exit frees them, and `thread_cache::release_idle` frees from any thread every cache no traversal holds. A second take on one thread makes its own cache instead of panicking. Replaces `thread-cache-miri-root` (section "Retired patches"): nothing is leaked, so Miri's leak check needs no exemption | `stylo` `thread_cache::tests`; Viper's `viper-style` `cascade` `fork_patches::thread_cache_release` and the gate step `miri` | Viper's own; no upstream report | Viper STYLE-THREAD-CACHES-IDLE-1 | 160 / 67 |
+| `sharing-parent-index` | `stylo`: `sharing/by_parent.rs` (new, with its tests), `sharing/mod.rs`, `sharing/checks.rs` | Performance: a style can be shared only between elements whose parents hold the same style `Arc`, and most candidates of the style-sharing cache fail that test: 126,608 of 156,573 on a page of 16,142 elements, where the sharing lookup was 28% of the first style (Viper #6784). Upstream's list linked the candidates, so each miss loaded one, and each candidate that passed had both parents found and borrowed again and its state asked of the tree again. The candidates' parent-style addresses now lie in one small array that both lookups (`share_style_if_possible`, `lookup_by_rules`) walk first, and an element's parent, state and animations are read once per target and kept with a candidate. The order of the tests, the hit moved to the front and the candidate evicted are upstream's, so the same elements share | `stylo` `sharing::by_parent::tests`; Viper's `viper-style` `cascade` `fork_patches::sharing_parent_index` | Viper's own; no upstream report | Viper STYLE-FIRST-PASS-COST-1 | 178 / 63 |
 "Lines" counts added lines in the patched file, comments included, above
 and inside the test module. The `miri` proof is Viper's gate step `miri`, which runs
 `viper-style`'s API tests (selectors over Viper's DOM, through these thin
@@ -4289,6 +4291,56 @@ Problem, change, every spot, the Miri commands and the before/after results:
   no static-root exemption, and Viper #6300's PSS, restyle-cost and
   heaptrack evidence.
 - **Commands.** `cargo test -p stylo --features servo --lib thread_cache`.
+- **Upstream.** Not offered: upstream's AI usage policy forbids
+  LLM-written code and prose. Viper's own; no upstream report.
+
+## Patch `sharing-parent-index`
+
+- **Problem.** The style-sharing cache (`style/sharing/mod.rs`) keeps, per
+  DOM depth, the last 32 elements that were matched, in a linked list whose
+  nodes hold the candidates. Both lookups test every candidate in turn, and
+  the first test, the parents' style identity, fails for most: on a page of
+  16,142 elements 126,608 of 156,573 tests in `share_style_if_possible`, and
+  51,629 of 75,920 in `lookup_by_rules` (Viper #6784). Each failed test loads
+  a candidate from memory. A candidate that passes it costs more: for every
+  one, both elements' parents are found in the flat tree and both parents'
+  data borrowed, the target's state is computed and its animations looked up
+  under a lock again. Together the sharing lookup was 28% of the first style.
+- **Change.** `sharing::by_parent::ByParent` replaces the linked list: an
+  array of the candidates' parent-style addresses, an array of slots in
+  most-recently-used order and the candidates themselves in place. A lookup
+  takes the target's parent-style address, walks the two arrays and calls the
+  test only for candidates whose parent style is that one. A target reads its
+  parent (`Parent`: the element, its style's identity and
+  `safe_for_cousin_sharing`), its state and whether it is animated once; a
+  candidate keeps its parent, that answer and its state from its own turn as
+  a target. All of them hold for the traversal, as a parent's step ends
+  before any child's begins. A candidate's animations are still asked each
+  time: its own step may start some after its insertion.
+- **What does not change.** The tests' order, which hit moves to the front
+  and which candidate is evicted, so the same elements share the same styles.
+  The candidates stay inside the cache's one allocation, which
+  `thread-cache-release` frees.
+- **Layout.** `StyleSharingCandidate`, `SharingCacheBase` and `ByParent` are
+  `repr(C)`, as upstream casts the cache between a pointer-sized element type
+  and `usize`.
+- **Spots.** `style/sharing/by_parent.rs` (new, with its tests);
+  `style/sharing/mod.rs` (`Parent`, `StyleSharingCandidate`,
+  `StyleSharingTarget`, `SharingCacheBase`, `SharingCache::insert`, the two
+  lookups, `test_candidate`; `ValidationData::parent_style_identity` is
+  gone); `style/sharing/checks.rs` (`parents_allow_sharing`).
+- **Fork tests.** `sharing::by_parent::tests`: over 20,000 random inserts,
+  lookups and clears it tests the same candidates in the same order, gives
+  the same hits and evicts the same ones as `uluru::LRUCache`, which upstream
+  uses and this crate now needs for that test alone; a full cache owns no
+  other allocation, and a clear drops every candidate.
+- **Viper proof.** `viper-style`'s `cascade`
+  `fork_patches::sharing_parent_index`: children of more parents than the
+  cache holds follow their own parent; cousins under differently classed
+  parents of one style do not share; siblings of different state do not
+  share, before and after a change. Viper #6784 also compared every computed
+  style of three corpus pages with and without the patch.
+- **Commands.** `cargo test -p stylo --features servo --lib sharing`.
 - **Upstream.** Not offered: upstream's AI usage policy forbids
   LLM-written code and prose. Viper's own; no upstream report.
 

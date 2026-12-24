@@ -75,6 +75,7 @@ use crate::style_resolver::{PrimaryStyle, ResolvedElementStyles};
 use crate::stylist::Stylist;
 use crate::values::AtomIdent;
 use crate::thread_cache::{Slot, ThreadCache};
+use dom::ElementState;
 use selectors::matching::{NeedsSelectorFlags, SelectorCaches, VisitedHandlingMode};
 use smallbitvec::SmallBitVec;
 use smallvec::SmallVec;
@@ -83,8 +84,8 @@ use std::mem;
 use std::ops::Deref;
 use std::ptr::NonNull;
 use thin_vec::ThinVec;
-use uluru::LRUCache;
 
+mod by_parent;
 mod checks;
 
 /// The amount of nodes that the style sharing candidate cache should hold at most.
@@ -99,7 +100,7 @@ pub const SHARING_CACHE_SIZE: usize = 32;
 const SHARING_MAX_LEVELS: usize = 8;
 
 /// Opaque pointer type to compare ComputedValues identities.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct OpaqueComputedValues(NonNull<()>);
 
 unsafe impl Send for OpaqueComputedValues {}
@@ -112,8 +113,33 @@ impl OpaqueComputedValues {
         OpaqueComputedValues(p)
     }
 
-    fn eq(&self, cv: &ComputedValues) -> bool {
-        Self::from(cv) == *self
+    /// The address, as `by_parent` keeps it.
+    fn address(self) -> usize {
+        self.0.as_ptr() as usize
+    }
+}
+
+/// VIPER-PATCH(sharing-parent-index): what sharing asks of an element's inheritance
+/// parent, read once per target and kept with a candidate. It holds for the
+/// traversal: a parent's step is over before any child's starts.
+#[derive(Clone, Copy)]
+struct Parent<E> {
+    element: E,
+    /// The pointer identity of its ComputedValues.
+    style: OpaqueComputedValues,
+    /// `ElementData::safe_for_cousin_sharing`.
+    safe_for_cousins: bool,
+}
+
+impl<E: TElement> Parent<E> {
+    fn of(element: E) -> Option<Self> {
+        let parent = element.inheritance_parent()?;
+        let data = parent.borrow_data()?;
+        Some(Self {
+            element: parent,
+            style: OpaqueComputedValues::from(data.styles.get_primary()?),
+            safe_for_cousins: data.safe_for_cousin_sharing(),
+        })
     }
 }
 
@@ -185,9 +211,6 @@ pub struct ValidationData {
     /// The list of presentational attributes of the element.
     pres_hints: Option<ThinVec<ApplicableDeclarationBlock>>,
 
-    /// The pointer identity of the parent ComputedValues.
-    parent_style_identity: Option<OpaqueComputedValues>,
-
     /// The cached result of matching this entry against the revalidation
     /// selectors.
     revalidation_match_results: Option<RevalidationResult>,
@@ -253,21 +276,6 @@ impl ValidationData {
         })
     }
 
-    /// Get or compute the parent style identity.
-    pub fn parent_style_identity<E>(&mut self, el: E) -> OpaqueComputedValues
-    where
-        E: TElement,
-    {
-        self.parent_style_identity
-            .get_or_insert_with(|| {
-                let parent = el.inheritance_parent().unwrap();
-                let values =
-                    OpaqueComputedValues::from(parent.borrow_data().unwrap().styles.primary());
-                values
-            })
-            .clone()
-    }
-
     /// Computes the revalidation results if needed, and returns it.
     /// Inline so we know at compile time what bloom_known_valid is.
     #[inline]
@@ -315,11 +323,18 @@ impl ValidationData {
 /// and once here, the style information of the element is immutable, so it's
 /// safe to access.
 #[derive(Debug)]
+#[repr(C)] // VIPER-PATCH(sharing-parent-index): the cache is cast between element types.
 pub struct StyleSharingCandidate<E> {
     /// The element.
     element: E,
+    /// VIPER-PATCH(sharing-parent-index): its parent (`Parent`, whose style
+    /// `by_parent` keeps) and its state, which do not change during the
+    /// traversal, so that a target's tests read them here, not in the tree.
+    parent: E,
+    state: ElementState,
     validation_data: ValidationData,
     considered_nontrivial_scoped_style: bool,
+    parent_safe_for_cousins: bool, // VIPER-PATCH(sharing-parent-index)
 }
 
 impl<E: TElement> Deref for StyleSharingCandidate<E> {
@@ -344,11 +359,6 @@ impl<E: TElement> StyleSharingCandidate<E> {
     /// Get the pres hints of this candidate.
     fn pres_hints(&mut self) -> &[ApplicableDeclarationBlock] {
         self.validation_data.pres_hints(self.element)
-    }
-
-    /// Get the parent style identity.
-    fn parent_style_identity(&mut self) -> OpaqueComputedValues {
-        self.validation_data.parent_style_identity(self.element)
     }
 
     /// Compute the bit vector of revalidation selector match results
@@ -390,6 +400,10 @@ impl<E: TElement> PartialEq<StyleSharingCandidate<E>> for StyleSharingCandidate<
 pub struct StyleSharingTarget<E: TElement> {
     element: E,
     validation_data: ValidationData,
+    // VIPER-PATCH(sharing-parent-index): see the methods of these names.
+    parent: Option<Parent<E>>,
+    state: Option<ElementState>,
+    animations: Option<bool>,
 }
 
 impl<E: TElement> Deref for StyleSharingTarget<E> {
@@ -406,6 +420,9 @@ impl<E: TElement> StyleSharingTarget<E> {
         Self {
             element,
             validation_data: ValidationData::default(),
+            parent: None,
+            state: None,
+            animations: None,
         }
     }
 
@@ -422,9 +439,27 @@ impl<E: TElement> StyleSharingTarget<E> {
         self.validation_data.pres_hints(self.element)
     }
 
-    /// Get the parent style identity.
-    fn parent_style_identity(&mut self) -> OpaqueComputedValues {
-        self.validation_data.parent_style_identity(self.element)
+    /// VIPER-PATCH(sharing-parent-index): the parent, read once.
+    fn parent(&mut self) -> Option<Parent<E>> {
+        if self.parent.is_none() {
+            self.parent = Parent::of(self.element);
+        }
+        self.parent
+    }
+
+    /// VIPER-PATCH(sharing-parent-index): the element's state, read once.
+    fn known_state(&mut self) -> ElementState {
+        let element = self.element;
+        *self.state.get_or_insert_with(|| element.state())
+    }
+
+    /// VIPER-PATCH(sharing-parent-index): whether the element runs animations or
+    /// transitions, read once: only its own step, after this, starts any.
+    fn known_animations(&mut self, context: &SharedStyleContext) -> bool {
+        let element = self.element;
+        *self
+            .animations
+            .get_or_insert_with(|| element.has_animations(context))
     }
 
     fn revalidation_match_results(
@@ -490,17 +525,19 @@ impl<E: TElement> StyleSharingTarget<E> {
     }
 }
 
+#[repr(C)] // VIPER-PATCH(sharing-parent-index)
 struct SharingCacheBase<Candidate> {
     /// The DOM depth of the candidates in this cache, if any.
     dom_depth: usize,
-    entries: LRUCache<Candidate, SHARING_CACHE_SIZE>,
+    // VIPER-PATCH(sharing-parent-index): upstream's list, with the parents beside.
+    entries: by_parent::ByParent<Candidate>,
 }
 
 impl<Candidate> Default for SharingCacheBase<Candidate> {
     fn default() -> Self {
         Self {
             dom_depth: 0,
-            entries: LRUCache::default(),
+            entries: Default::default(),
         }
     }
 }
@@ -512,7 +549,7 @@ impl<Candidate> SharingCacheBase<Candidate> {
     }
 
     fn is_empty(&self) -> bool {
-        self.entries.len() == 0
+        self.entries.is_empty()
     }
 }
 
@@ -523,15 +560,21 @@ impl<E: TElement> SharingCache<E> {
         validation_data_holder: Option<&mut StyleSharingTarget<E>>,
         considered_nontrivial_scoped_style: bool,
     ) {
-        let validation_data = match validation_data_holder {
-            Some(v) => v.take_validation_data(),
-            None => ValidationData::default(),
+        // VIPER-PATCH(sharing-parent-index): the target's own answers, when it has them.
+        let mut own = StyleSharingTarget::new(element);
+        let target = validation_data_holder.unwrap_or(&mut own);
+        let Some(parent) = target.parent() else {
+            return;
         };
-        self.entries.insert(StyleSharingCandidate {
+        let candidate = StyleSharingCandidate {
             element,
-            validation_data,
+            parent: parent.element,
+            state: target.known_state(),
+            validation_data: target.take_validation_data(),
             considered_nontrivial_scoped_style,
-        });
+            parent_safe_for_cousins: parent.safe_for_cousins,
+        };
+        self.entries.insert(parent.style.address(), candidate);
     }
 }
 
@@ -711,13 +754,14 @@ impl<E: TElement> StyleSharingCache<E> {
             return None;
         }
 
-        if target.inheritance_parent().is_none() {
+        // VIPER-PATCH(sharing-parent-index)
+        let Some(parent) = target.parent() else {
             debug!(
                 "{:?} Cannot share style: element has no parent",
                 target.element
             );
             return None;
-        }
+        };
 
         if !target.matches_user_and_content_rules() {
             debug!("{:?} Cannot share style: content rules", target.element);
@@ -735,7 +779,8 @@ impl<E: TElement> StyleSharingCache<E> {
             return None;
         }
 
-        cache.entries.lookup(|candidate| {
+        // VIPER-PATCH(sharing-parent-index): the candidates of that parent style only.
+        cache.entries.lookup(parent.style.address(), |candidate| {
             Self::test_candidate(
                 target,
                 candidate,
@@ -779,7 +824,8 @@ impl<E: TElement> StyleSharingCache<E> {
 
         // We do not ignore visited state here, because Gecko needs to store
         // extra bits on visited styles, so these contexts cannot be shared.
-        if target.element.state() != candidate.state() {
+        // VIPER-PATCH(sharing-parent-index): both states as read once.
+        if target.known_state() != candidate.state {
             trace!("Miss: User and Author State");
             return None;
         }
@@ -827,7 +873,9 @@ impl<E: TElement> StyleSharingCache<E> {
             return None;
         }
 
-        if target.element.has_animations(shared_context)
+        // VIPER-PATCH(sharing-parent-index): the target's as read once; the
+        // candidate's own step may have started some since its insertion.
+        if target.known_animations(shared_context)
             || candidate.element.has_animations(shared_context)
         {
             trace!("Miss: Has Animations");
@@ -919,11 +967,10 @@ impl<E: TElement> StyleSharingCache<E> {
             return None;
         }
 
-        cache.entries.lookup(|candidate| {
+        // VIPER-PATCH(sharing-parent-index): the candidates that inherit from it only.
+        let parent = OpaqueComputedValues::from(inherited);
+        cache.entries.lookup(parent.address(), |candidate| {
             debug_assert_ne!(candidate.element, target);
-            if !candidate.parent_style_identity().eq(inherited) {
-                return None;
-            }
             let data = candidate.element.borrow_data().unwrap();
             let style = data.styles.primary();
             if style.rules.as_ref() != Some(inputs.rules.as_ref().unwrap()) {

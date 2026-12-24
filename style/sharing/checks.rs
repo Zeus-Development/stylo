@@ -23,16 +23,15 @@ pub fn parents_allow_sharing<E>(
 where
     E: TElement,
 {
-    // If the identity of the parent style isn't equal, we can't share. We check
-    // this first, because the result is cached.
-    if target.parent_style_identity() != candidate.parent_style_identity() {
+    // VIPER-PATCH(sharing-parent-index): the identity of the parents' styles is
+    // equal already: the lookup tests no other candidate. The parents and
+    // their answers are as read once per element (`super::Parent`).
+    let Some(parent) = target.parent() else {
         return false;
-    }
+    };
 
     // Siblings can always share.
-    let parent = target.inheritance_parent().unwrap();
-    let candidate_parent = candidate.element.inheritance_parent().unwrap();
-    if parent == candidate_parent {
+    if parent.element == candidate.parent {
         return true;
     }
 
@@ -46,13 +45,7 @@ where
     //
     // This is a somewhat conservative check. We could tighten it by having the
     // invalidation logic explicitly flag elements for which it ellided styling.
-    let parent_data = parent.borrow_data().unwrap();
-    let candidate_parent_data = candidate_parent.borrow_data().unwrap();
-    if !parent_data.safe_for_cousin_sharing() || !candidate_parent_data.safe_for_cousin_sharing() {
-        return false;
-    }
-
-    true
+    parent.safe_for_cousins && candidate.parent_safe_for_cousins
 }
 
 /// Whether two elements have the same style attribute.
