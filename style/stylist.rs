@@ -1838,6 +1838,25 @@ impl Stylist {
         .collect_all();
     }
 
+    /// VIPER-PATCH(eager-pseudo-skip): the eager pseudo-elements that a rule
+    /// applying to `element` may name, as bits by eager index: those named by
+    /// the user-agent, user and document author rules and by the rules of the
+    /// shadow trees that reach the element. No rule matches the others,
+    /// whatever the element is; one named here may still match none.
+    pub fn eager_pseudos_with_rules<E>(&self, element: E) -> u8
+    where
+        E: TElement,
+    {
+        let mut pseudos = 0;
+        element.each_applicable_non_document_style_rule_data(|data, _| {
+            pseudos |= data.eager_pseudos_with_rules;
+        });
+        for (data, _) in self.cascade_data.iter_origins() {
+            pseudos |= data.eager_pseudos_with_rules;
+        }
+        pseudos
+    }
+
     /// Given an id, returns whether there might be any rules for that id in any
     /// of our rule maps.
     #[inline]
@@ -3349,6 +3368,11 @@ pub struct CascadeData {
     /// the featureless host.
     featureless_host_rules: Option<Box<ElementAndPseudoRules>>,
 
+    // VIPER-PATCH(eager-pseudo-skip): the eager pseudo-elements that a rule of any
+    // kind (normal, `:host`, `::slotted()`, `::part()`) names: bit `n` for
+    // eager index `n`.
+    eager_pseudos_with_rules: u8,
+
     /// The data coming from ::slotted() pseudo-element rules.
     ///
     /// We need to store them separately because an element needs to match
@@ -3507,6 +3531,7 @@ impl CascadeData {
     pub fn new() -> Self {
         Self {
             normal_rules: ElementAndPseudoRules::default(),
+            eager_pseudos_with_rules: 0, // VIPER-PATCH(eager-pseudo-skip)
             featureless_host_rules: None,
             slotted_rules: None,
             part_rules: None,
@@ -4061,6 +4086,13 @@ impl CascadeData {
                     collected_scope_dependencies.as_mut(),
                 ) {
                     scope_deps.append(inner_scope_deps)
+                }
+            }
+
+            // VIPER-PATCH(eager-pseudo-skip): before the rule's map is chosen.
+            for pseudo in &pseudo_elements {
+                if pseudo.is_eager() {
+                    self.eager_pseudos_with_rules |= 1 << pseudo.eager_index();
                 }
             }
 
@@ -4807,6 +4839,7 @@ impl CascadeData {
     /// Clears the cascade data, but not the invalidation data.
     fn clear_cascade_data(&mut self) {
         self.normal_rules.clear();
+        self.eager_pseudos_with_rules = 0; // VIPER-PATCH(eager-pseudo-skip)
         if let Some(ref mut slotted_rules) = self.slotted_rules {
             slotted_rules.clear();
         }

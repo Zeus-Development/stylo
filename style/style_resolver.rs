@@ -12,8 +12,10 @@ use crate::dom::{TElement, TNode};
 use crate::matching::MatchMethods;
 use crate::properties::longhands::display::computed_value::T as Display;
 use crate::properties::{ComputedValues, FirstLineReparenting};
+use crate::properties::{LonghandId, PropertyDeclaration, PropertyDeclarationId};
 use crate::rule_tree::{RuleCascadeFlags, RuleTree, StrongRuleNode};
 use crate::selector_parser::{PseudoElement, SelectorImpl};
+use crate::shared_lock::StylesheetGuards;
 use crate::stylist::RuleInclusion;
 use log::Level::Trace;
 use selectors::matching::{
@@ -144,6 +146,32 @@ fn layout_parent_style_for_pseudo<'a>(
     } else {
         Some(primary_style.style())
     }
+}
+
+/// VIPER-PATCH(eager-pseudo-skip): whether the rules of a `::before` or
+/// `::after` can only compute its `content` to `none` or `normal`, so that it
+/// generates no box and its style would be dropped after its cascade
+/// ([`eager_pseudo_is_definitely_not_generated`]): no declaration of `content`
+/// at any origin, importance or layer is anything but those two keywords,
+/// written out. Which one wins does not matter then. A value only the cascade
+/// can tell (`var()`, `attr()`, `inherit`, `revert`, any CSS-wide keyword)
+/// answers no.
+fn content_generates_nothing(rules: &StrongRuleNode, guards: &StylesheetGuards) -> bool {
+    use crate::values::generics::counters::Content;
+    let content = PropertyDeclarationId::Longhand(LonghandId::Content);
+    rules.self_and_ancestors().all(|node| {
+        let Some(source) = node.style_source() else {
+            return true;
+        };
+        let block = source.read(node.cascade_level().origin().guard(guards));
+        !block.contains(content)
+            || block.declarations().iter().all(|declaration| match declaration {
+                PropertyDeclaration::Content(value) => {
+                    matches!(*value, Content::Normal | Content::None)
+                },
+                other => other.id() != content,
+            })
+    })
 }
 
 fn eager_pseudo_is_definitely_not_generated(
@@ -385,7 +413,22 @@ where
         {
             let layout_parent_style_for_pseudo =
                 layout_parent_style_for_pseudo(&primary_style, layout_parent_style);
+            // VIPER-PATCH(eager-pseudo-skip): no rule names the others, so only
+            // their own animations could give them a style.
+            let named = self
+                .context
+                .shared
+                .stylist
+                .eager_pseudos_with_rules(self.element);
             SelectorImpl::each_eagerly_cascaded_pseudo_element(|pseudo| {
+                if named & (1 << pseudo.eager_index()) == 0
+                    && self
+                        .element
+                        .pseudo_animation_rule(self.context.shared, &pseudo)
+                        .is_none()
+                {
+                    return;
+                }
                 let pseudo_style = self.resolve_pseudo_style(
                     &pseudo,
                     &primary_style,
@@ -549,6 +592,24 @@ where
             VisitedHandlingMode::AllLinksUnvisited,
         )?;
 
+        // VIPER-PATCH(eager-pseudo-skip): it generates no box whatever else its
+        // rules say, so its style is not computed only to be dropped. A caller
+        // that asks for it all the same (`Force`) gets it.
+        if pseudo.is_before_or_after()
+            && !matches!(self.pseudo_resolution, PseudoElementResolution::Force)
+            && content_generates_nothing(&rule_node, &self.context.shared.guards)
+        {
+            #[cfg(all(feature = "servo", any(debug_assertions, feature = "keep-old-style-checked")))]
+            self.check_generates_nothing(
+                pseudo,
+                rule_node,
+                flags,
+                originating_element_style,
+                layout_parent_style,
+            );
+            return None;
+        }
+
         let mut visited_rules = None;
         if originating_element_style.style().visited_style().is_some() {
             visited_rules = self
@@ -585,6 +646,37 @@ where
             layout_parent_style,
             Some(pseudo),
         ))
+    }
+
+    /// VIPER-PATCH(eager-pseudo-skip): the checked mode cascades a skipped
+    /// pseudo-element and requires a `content` that generates nothing.
+    #[cfg(all(feature = "servo", any(debug_assertions, feature = "keep-old-style-checked")))]
+    fn check_generates_nothing(
+        &mut self,
+        pseudo: &PseudoElement,
+        rules: StrongRuleNode,
+        flags: ComputedValueFlags,
+        originating_element_style: &PrimaryStyle,
+        layout_parent_style: Option<&ComputedValues>,
+    ) {
+        let inputs = CascadeInputs {
+            rules: Some(rules),
+            visited_rules: None,
+            flags,
+            included_cascade_flags: RuleCascadeFlags::empty(),
+        };
+        let style = self.cascade_style_and_visited(
+            inputs,
+            Some(originating_element_style.style()),
+            layout_parent_style,
+            Some(pseudo),
+        );
+        if !style.0.ineffective_content_property() {
+            crate::keep_old_style::checked::mismatch(format!(
+                "a skipped {pseudo:?} of {:?} has content",
+                self.element
+            ));
+        }
     }
 
     fn match_primary(&mut self, visited_handling: VisitedHandlingMode) -> MatchingResults {
@@ -755,5 +847,70 @@ where
 
         let style = self.cascade_style_and_visited_with_default_parents(inputs);
         Some(style.0)
+    }
+}
+
+// VIPER-PATCH(eager-pseudo-skip): which rules leave a `::before` without a box
+// whatever the cascade does with them.
+#[cfg(all(test, feature = "servo"))]
+mod eager_pseudo_skip_tests {
+    use super::content_generates_nothing;
+    use crate::applicable_declarations::CascadePriority;
+    use crate::context::QuirksMode;
+    use crate::properties::declaration_block::parse_style_attribute;
+    use crate::rule_tree::{CascadeLevel, CascadeOrigin, RuleCascadeFlags, RuleTree, StyleSource};
+    use crate::shared_lock::{SharedRwLock, StylesheetGuards};
+    use crate::stylesheets::{layer_rule::LayerOrder, CssRuleType, UrlExtraData};
+    use servo_arc::Arc;
+
+    /// Whether user-agent rules `ua` and author rules `author`, each in
+    /// order, generate nothing.
+    fn nothing(ua: &[&str], author: &[&str]) -> bool {
+        let lock = SharedRwLock::new();
+        let url = UrlExtraData::from(url::Url::parse("https://a.test/").expect("a URL"));
+        let rules: Vec<_> = [(CascadeOrigin::UA, ua), (CascadeOrigin::Author, author)]
+            .into_iter()
+            .flat_map(|(origin, blocks)| blocks.iter().map(move |css| (origin, *css)))
+            .map(|(origin, css)| {
+                let quirks = QuirksMode::NoQuirks;
+                let block = parse_style_attribute(css, &url, None, quirks, CssRuleType::Style);
+                let level = CascadeLevel::new(origin);
+                let flags = RuleCascadeFlags::empty();
+                (
+                    StyleSource::from_declarations(Arc::new(lock.wrap(block))),
+                    CascadePriority::new(level, LayerOrder::root(), flags),
+                )
+            })
+            .collect();
+        let guard = lock.read();
+        let guards = StylesheetGuards::same(&guard);
+        let tree = RuleTree::new();
+        let node = tree.insert_ordered_rules_with_important(rules.into_iter(), &guards);
+        content_generates_nothing(&node, &guards)
+    }
+
+    #[test]
+    fn no_content_none_and_normal_generate_nothing() {
+        assert!(nothing(&[], &[]));
+        assert!(nothing(&["color: red"], &["box-sizing: border-box", "--c: ''"]));
+        assert!(nothing(&["content: normal"], &["content: none !important; color: red"]));
+        assert!(nothing(&[], &["content: none", "content: normal"]));
+    }
+
+    #[test]
+    fn any_other_content_at_any_level_is_left_to_the_cascade() {
+        for value in [
+            "'x'", "''", "counter(a)", "open-quote", "attr(title)", "url(a.png)", "var(--c)",
+            "inherit", "initial", "unset", "revert", "revert-layer",
+        ] {
+            let css = format!("content: {value}");
+            assert!(!nothing(&[], &[&css]), "{value}");
+            // Overridden or not, by order or by importance.
+            assert!(!nothing(&[], &[&css, "content: none"]), "{value}");
+            assert!(!nothing(&[&css], &["content: none !important"]), "{value}");
+            let important = format!("{css} !important");
+            assert!(!nothing(&[&important], &["content: none"]), "{value}");
+        }
+        assert!(!nothing(&[], &["all: unset"]), "a shorthand sets it too");
     }
 }
