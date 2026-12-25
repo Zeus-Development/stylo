@@ -270,8 +270,8 @@ impl StylesheetInvalidationSet {
     pub fn probe_summary(&self) -> String {
         let b = |m: (usize, usize, usize, usize)| format!("{}/{}/{}/{}", m.0, m.1, m.2, m.3);
         format!("all={} buckets={} pairs={}", self.style_fully_invalid,
-            b((self.buckets.ids.len(), self.buckets.classes.len(), self.buckets.local_names.len(), self.buckets.attributes.len())),
-            b((self.pairs.ids.len(), self.pairs.classes.len(), self.pairs.local_names.len(), self.pairs.attributes.len())))
+            b((self.buckets.ids.iter().count(), self.buckets.classes.iter().count(), self.buckets.local_names.len(), self.buckets.attributes.len())),
+            b((self.pairs.ids.iter().count(), self.pairs.classes.iter().count(), self.pairs.local_names.len(), self.pairs.attributes.len())))
     }
 
     /// Returns whether there's no invalidation to process.
