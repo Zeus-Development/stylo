@@ -151,6 +151,19 @@ impl<'a, E: TElement> OptimizationContext<'a, E> {
                 // operation is append - we know we'll cover all the later siblings and their descendants.
                 return true;
             }
+            // VIPER-PATCH(has-next-sibling-stand-in): only an earlier sibling can
+            // stand in for a compound with a sibling combinator to its right.
+            // What follows the element need not follow its next sibling: in
+            // `:has(.a ~ .c)`, an `.a` inserted before a lone `.a.c` makes the
+            // match that sibling cannot (Selectors 4 section 4.5).
+            if combinator.is_sibling()
+                && self
+                    .sibling_traversal_map
+                    .prev_sibling_for(&element)
+                    .is_none()
+            {
+                return false;
+            }
         }
 
         // We have a situation like `:has(.item .item + .item + .item)`, where the first element in the sibling
