@@ -999,7 +999,10 @@ trait PrivateMatchMethods: TElement {
             // If we're becoming or stopped to become a named container, we need to potentially
             // restyle children.
             children_hint |= RestyleHint::RESTYLE_IF_AFFECTED_BY_NAMED_STYLE_CONTAINER;
-        } else if custom_properties_changed {
+        } else if custom_properties_changed
+            // VIPER-PATCH(container-query-dependencies): only what a query reads.
+            && style_queries_read_change(shared_context, old_values, new_values)
+        {
             // Custom property changes affect style queries. How specifically depends on whether
             // we're a named container (more expensive, need to check the subtree) or not.
             children_hint |= if !new_container_name.is_none() {
@@ -1026,6 +1029,28 @@ trait PrivateMatchMethods: TElement {
 
         children_hint
     }
+}
+
+/// VIPER-PATCH(container-query-dependencies): whether a `style()` query may read what a
+/// container's custom properties changed in; true unless the embedder says
+/// which ones the queries read.
+#[cfg(feature = "servo")]
+fn style_queries_read_change(
+    context: &SharedStyleContext,
+    old: &ComputedValues,
+    new: &ComputedValues,
+) -> bool {
+    let reads = context.options.style_query_properties.as_ref();
+    reads.map_or(true, |reads| reads.changed(old, new))
+}
+
+#[cfg(feature = "gecko")]
+fn style_queries_read_change(
+    _: &SharedStyleContext,
+    _: &ComputedValues,
+    _: &ComputedValues,
+) -> bool {
+    true
 }
 
 /// Whether we need to recascade children for a change in non-inherited properties.

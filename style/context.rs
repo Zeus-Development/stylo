@@ -65,6 +65,14 @@ pub struct StyleSystemOptions {
     /// declaration block that a rule node reaches changed in place.
     #[cfg(feature = "servo")]
     pub keep_old_styles: bool,
+    /// VIPER-PATCH(container-query-dependencies): the custom properties that the
+    /// `style()` queries of every sheet that can apply read, the shadow
+    /// trees' included. A change of a container that touches none of them
+    /// matches no descendant again. `None`, the default, matches them after
+    /// every custom property change.
+    #[cfg(feature = "servo")]
+    pub style_query_properties:
+        Option<Arc<crate::stylesheets::container_rule::StyleQueryProperties>>,
 }
 
 #[cfg(feature = "gecko")]
@@ -112,6 +120,7 @@ impl Default for StyleSystemOptions {
             dump_style_statistics: DEFAULT_DUMP_STYLE_STATISTICS.load(Ordering::Relaxed),
             style_statistics_threshold: DEFAULT_STATISTICS_THRESHOLD,
             keep_old_styles: false, // VIPER-PATCH(keep-old-style)
+            style_query_properties: None, // VIPER-PATCH(container-query-dependencies)
         }
     }
 

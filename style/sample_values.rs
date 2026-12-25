@@ -118,6 +118,7 @@ pub(crate) fn without_cascade<E: TElement>(
             reused_via_rule_node: false,
         },
         pseudos: Default::default(),
+        pseudo_flags: None, // VIPER-PATCH(container-query-dependencies)
     })
 }
 

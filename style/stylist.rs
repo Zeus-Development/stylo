@@ -52,7 +52,9 @@ use crate::shared_lock::{Locked, SharedRwLockReadGuard, StylesheetGuards};
 use crate::sharing::{RevalidationResult, ScopeRevalidationResult};
 use crate::stylesheet_set::{DataValidity, DocumentStylesheetSet, SheetRebuildKind};
 use crate::stylesheet_set::{DocumentStylesheetFlusher, SheetCollectionFlusher};
-use crate::stylesheets::container_rule::{ContainerAttributeDependencyKind, ContainerCondition};
+use crate::stylesheets::container_rule::{
+    ContainerAttributeDependencyKind, ContainerCondition, StyleQueryProperties,
+};
 use crate::stylesheets::import_rule::ImportLayer;
 use crate::stylesheets::keyframes_rule::KeyframesAnimation;
 use crate::stylesheets::layer_rule::{LayerName, LayerOrder};
@@ -3745,6 +3747,18 @@ impl CascadeData {
     #[inline]
     fn layer_order_for(&self, id: LayerId) -> LayerOrder {
         self.layers[id.0 as usize].order
+    }
+
+    /// VIPER-PATCH(container-query-dependencies): adds the custom properties that the
+    /// `style()` queries of these sheets read to `reads`.
+    pub fn collect_style_query_properties(&self, reads: &mut StyleQueryProperties) {
+        let conditions = self
+            .container_conditions
+            .iter()
+            .flat_map(|c| c.conditions.iter());
+        for query in conditions.filter_map(|c| c.query_condition()) {
+            query.collect_custom_properties(reads);
+        }
     }
 
     pub(crate) fn container_condition_matches<E>(

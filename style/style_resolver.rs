@@ -47,6 +47,9 @@ where
     /// rematch alone may decide whether they stay.
     #[cfg(feature = "servo")]
     keep: Option<crate::keep_old_style::OldStyles>,
+    /// VIPER-PATCH(container-query-dependencies): the flags the matching of the
+    /// element's eager pseudo-elements set so far.
+    pseudo_flags: ComputedValueFlags,
     _marker: ::std::marker::PhantomData<&'le E>,
 }
 
@@ -81,6 +84,10 @@ pub struct ResolvedElementStyles {
     pub primary: PrimaryStyle,
     /// Pseudo styles.
     pub pseudos: EagerPseudoStyles,
+    /// VIPER-PATCH(container-query-dependencies): the matching flags of the eager
+    /// pseudo-elements, of those without a style too; `None` when nothing
+    /// was matched (a cascade from the old rules).
+    pub pseudo_flags: Option<ComputedValueFlags>,
 }
 
 impl ResolvedElementStyles {
@@ -188,6 +195,7 @@ where
             pseudo_resolution,
             #[cfg(feature = "servo")]
             keep: None, // VIPER-PATCH(keep-old-style)
+            pseudo_flags: ComputedValueFlags::empty(), // VIPER-PATCH(container-query-dependencies)
             _marker: ::std::marker::PhantomData,
         }
     }
@@ -406,6 +414,7 @@ where
         ResolvedElementStyles {
             primary: primary_style,
             pseudos: pseudo_styles,
+            pseudo_flags: Some(self.pseudo_flags), // VIPER-PATCH(container-query-dependencies)
         }
     }
 
@@ -530,6 +539,7 @@ where
             ResolvedElementStyles {
                 primary: primary_style,
                 pseudos: pseudo_styles,
+                pseudo_flags: None, // VIPER-PATCH(container-query-dependencies)
             }
         })
     }
@@ -699,6 +709,10 @@ where
             &mut applicable_declarations,
             &mut matching_context,
         );
+
+        // VIPER-PATCH(container-query-dependencies): kept with no matching rule too.
+        self.pseudo_flags
+            .insert(matching_context.extra_data.cascade_input_flags);
 
         if applicable_declarations.is_empty() {
             return None;
