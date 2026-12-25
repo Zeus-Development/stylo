@@ -229,7 +229,8 @@ apart from the packaging files.
 | `overflow-clip-margin-negative` | `stylo`: `values/specified/box.rs`, `values/computed/box.rs`, `properties/declaration_block.rs` (its test) | Standard: the CSSWG resolved on 2025-01-30 (w3c/csswg-drafts#11355) to "allow negative lengths in overflow-clip-margin, with the obvious effect", tested by WPT's `css/css-overflow/parsing/overflow-clip-margin.html` (`-10px`, `content-box -10px`, `calc(-50px)`) and the reftests `overflow-clip-margin-016`/`017`; upstream kept the older `<visual-box> \|\| <length [0,∞]>`, so a negative declaration was dropped and the cascaded value stayed (Viper #6119 measured 120 by 120 where Chrome 158 gives 100 by 100). The specified and computed offset is a `<length>` of either sign; the visual box, the serialization and the animation are upstream's | `stylo` `overflow_clip_margin_negative_tests`; Viper's `viper-style` `cascade` `fork_patches::overflow_clip_margin_negative::a_negative_overflow_clip_margin_computes` | Viper's own; no upstream report | Viper STYLE-OVERFLOW-CLIP-MARGIN-NEGATIVE-1 | 16 / 31 |
 | `keyframe-extrapolation` | `stylo`: `servo/animation.rs` (with its tests) | Standard: Web Animations 1 section 5.3.4 samples a keyframe effect at its transformed progress, which an easing such as `cubic-bezier(0, 1.83, 1, 1.83)` takes outside `[0, 1]`: before 0 the first keyframe interval and past 1 the last one extrapolate. Viper applies an effect's easing (`Element.animate()`) itself and wrote the result as the paused progress, which the sampler clamps to the end keyframe past 1 and fills (or drops) below 0, so `contain-intrinsic-size` from `20px 40px` to `30px 50px` at 1.5 read `30px 50px`, not `35px 55px` (WPT `css/css-sizing/contain-intrinsic-size/animation/contain-intrinsic-size-interpolation.html`, `css/css-viewport/animations/zoom-interpolation.html`; Viper #6347). CSS Animations already extrapolate, through a keyframe's timing function. `Animation::extrapolated_progress`, which the embedder sets on a paused animation that has a value, takes the sampler to that interval, each property's own, interpolated past its end with its start keyframe's easing; every type's `Animate` decides its value, as for CSS Animations | `stylo` `servo::animation::keyframe_extrapolation_tests`; Viper's `viper-style` `animation::script::tests::an_overshooting_easing_extrapolates_the_keyframes` | Not offered: upstream's AI usage policy forbids LLM-written code and prose; Viper's own, no upstream report | Viper WEB-ANIMATIONS-KEYFRAME-EXTRAPOLATION-1 | 63 / 85 |
 | `thread-cache-release` | `stylo`: `thread_cache.rs` (new, with its tests), `bloom.rs`, `sharing/mod.rs`, `lib.rs` | Memory: upstream leaks its bloom filter and style-sharing cache (`Box::leak` behind a thread-local `&'static`), 34.2 KiB a thread, once per thread that styles, because a thread pool's workers may not run thread-local destructors. An embedder that styles on many threads holds them all while idle (Viper #6300: 15 to 17 threads on the heavy pages, 0.4 to 0.6 MiB), and the caches of every thread that exits stay leaked (17 retired frame threads on one page, 582 KiB; about 28 KiB per navigation). Each thread's two caches sit in slots its thread-local holds and a process registry holds weakly: a take moves the cache out (making it when the slot is empty) and its guard puts it back, the thread's exit frees them, and `thread_cache::release_idle` frees from any thread every cache no traversal holds. A second take on one thread makes its own cache instead of panicking. Replaces `thread-cache-miri-root` (section "Retired patches"): nothing is leaked, so Miri's leak check needs no exemption | `stylo` `thread_cache::tests`; Viper's `viper-style` `cascade` `fork_patches::thread_cache_release` and the gate step `miri` | Viper's own; no upstream report | Viper STYLE-THREAD-CACHES-IDLE-1 | 160 / 67 |
-| `has-compound-state-reset` | `stylo`: `invalidation/element/invalidation_map.rs` (with its tests) | Correctness: a `:has()` argument's compounds are filed right to left for invalidation, and the collector kept what it had noted of one compound for the next: once a compound was filed under an id, a class, an attribute or a tree-structural state, a compound to its left with a type alone, or none, was never filed. Under `div:has(section ~ .c)` a `section` inserted before a `.c` restyled nothing. Each compound now starts unfiled | `stylo` `invalidation::element::invalidation_map::has_compound_state_reset_tests`; Viper's `viper-style` `cascade` `fork_patches::has_compound_state` | Upstream's own fix, `a971ee94` (2026-11-09, after `v0.22.0`): retired by the next base that holds it | Viper STYLE-HAS-TYPE-COMPOUND-DEPS-1 | 6 / 59 |
+| `has-compound-state-reset` | `stylo`: `invalidation/element/invalidation_map.rs` (with its tests) | Correctness: a `:has()` argument's compounds are filed right to left for invalidation, and the collector kept what it had noted of one compound for the next: once a compound was filed under an id, a class, an attribute or a tree-structural state, a compound to its left with a type alone, or none, was never filed. Under `div:has(section ~ .c)` a `section` inserted before a `.c` restyled nothing. Each compound now starts unfiled | `stylo` `invalidation::element::invalidation_map::has_compound_state_reset_tests`; Viper's `viper-style` `cascade` `fork_patches::has_compound_state` | A backport of upstream's `a971ee94` (2026-11-09, after `v0.22.0`): retired by the next base that holds it | Viper STYLE-HAS-TYPE-COMPOUND-DEPS-1 | 6 / 59 |
+| `has-next-sibling-stand-in` | `stylo`: `invalidation/element/relative_selector.rs` | Correctness: the walk from an inserted element skips a `:has()` compound when a sibling of the element matches it too and so stands in for it, the previous sibling or, without one, the next. Under a compound with `~` or `+` to its right the next sibling cannot: what follows the element need not follow that sibling. Under `div:has(.a ~ .c)` an `.a` inserted before a lone `.a.c` restyled nothing. Only a previous sibling stands in for such a compound now | Viper's `viper-style` `cascade` `fork_patches::has_compound_state` and `cascade_properties an_element_inserted_before_its_stand_in_restyles_the_has_anchor` | Upstream's main has the same code (2026-12-25). Candidate; draft to the owner first | Viper STYLE-HAS-TYPE-COMPOUND-DEPS-1 | 13 / 0 |
 "Lines" counts added lines in the patched file, comments included, above
 and inside the test module. The `miri` proof is Viper's gate step `miri`, which runs
 `viper-style`'s API tests (selectors over Viper's DOM, through these thin
@@ -4317,9 +4318,39 @@ Problem, change, every spot, the Miri commands and the before/after results:
   `fork_patches::has_compound_state`, and the three shapes in
   `cascade_properties`.
 - **Commands.** `cargo test -p stylo --features servo --lib`.
-- **Upstream.** Upstream made the same change in `a971ee94` (2026-11-09),
-  after `v0.22.0`; nothing to offer. The next base that holds it retires this
+- **Upstream.** A backport of `a971ee94` (2026-11-09), which came after
+  `v0.22.0`; nothing to offer. The next base that holds it retires this
   patch.
+
+## Patch `has-next-sibling-stand-in`
+
+- **Problem.** `OptimizationContext::can_be_ignored` drops an inserted
+  element's dependency when a sibling matches the same compound, with all to
+  its left, and so already gave the `:has()` its match. It takes the previous
+  sibling or, without one, the next. A compound with `~` or `+` to its right
+  needs something after the element, and the next sibling is that something,
+  or before it: in `:has(.a ~ .c)` a lone `.a.c` matches `.a` but follows no
+  `.a`, so an `.a` inserted before it makes a match no sibling had.
+- **Change.** For such a compound, no dependency is dropped when the element
+  has no previous sibling.
+- **The other stand-ins, checked.** A previous sibling under `~` or `+`: it
+  and all to its left were there before, what follows the element followed it
+  (`~`), and what the element is now next to it was next to (`+`). The next
+  sibling under the rightmost compound: it needs nothing after it, and a match
+  the element itself gave it is the dependency of a compound further left. A
+  compound with a descendant or child combinator to its right: the walk of the
+  inserted subtree collects what is below. An append: nothing follows.
+- **Spots.** `style/invalidation/element/relative_selector.rs`
+  (`can_be_ignored`).
+- **Fork tests.** None: the walk needs a DOM and a restyle, which the Viper
+  proofs give.
+- **Viper proof.** `viper-style`'s `cascade`
+  `fork_patches::has_compound_state`, `cascade_properties`
+  `an_element_inserted_before_its_stand_in_restyles_the_has_anchor`, and four
+  such selectors among its random rules.
+- **Commands.** `cargo test -p stylo --features servo --lib`.
+- **Upstream.** Generic, and upstream's main has the same code
+  (2026-12-25), so a candidate; a draft goes to the Viper owner first.
 
 ## Retired patches
 
