@@ -34,6 +34,7 @@ use crate::stylesheets::CssRuleType;
 use crate::stylesheets::ValueRewrite;
 use crate::stylesheets::Origin;
 use crate::stylist::Stylist;
+use crate::substitution_memo::Outcome;
 use crate::typed_om::{ToTyped, TypedValue};
 use crate::values::{computed, serialize_atom_name};
 use arrayvec::{ArrayVec, Drain as ArrayVecDrain};
@@ -44,6 +45,7 @@ use std::{
     borrow::Cow,
     fmt::{self, Write},
     mem,
+    rc::Rc,
 };
 // VIPER-PATCH(value-grammar-options): `StyleParseErrorKind` for `parse_into`.
 use style_traits::{
@@ -1608,8 +1610,23 @@ impl ToTyped for UnparsedValue {
 /// This cache works because of the fact that you can't have competing values
 /// for a given longhand coming from the same shorthand (but note that this is
 /// why the shorthand needs to be part of the cache key).
-pub type ShorthandsWithPropertyReferencesCache =
-    FxHashMap<(ShorthandId, LonghandId), PropertyDeclaration>;
+///
+/// VIPER-PATCH(var-parse-memo): it shares the parsed outcomes with the memo
+/// (`crate::substitution_memo`) instead of owning copies: each longhand maps
+/// to its declaration's place in the shorthand's outcome.
+#[derive(Default)]
+pub struct ShorthandsWithPropertyReferencesCache {
+    declarations: FxHashMap<(ShorthandId, LonghandId), (Rc<Outcome>, usize)>,
+    /// The longhand value substituted last, kept while the caller borrows it.
+    longhand: Option<Rc<Outcome>>,
+}
+
+impl ShorthandsWithPropertyReferencesCache {
+    fn get(&self, key: &(ShorthandId, LonghandId)) -> Option<&PropertyDeclaration> {
+        let (outcome, index) = self.declarations.get(key)?;
+        outcome.declaration(*index)
+    }
+}
 
 impl UnparsedValue {
     fn substitute_variables<'cache>(
@@ -1640,12 +1657,14 @@ impl UnparsedValue {
 
         if let Some(shorthand_id) = self.from_shorthand {
             let key = (shorthand_id, longhand_id);
-            if shorthand_cache.contains_key(&key) {
+            if shorthand_cache.declarations.contains_key(&key) {
                 // FIXME: This double lookup should be avoidable, but rustc
                 // doesn't like that, see:
                 //
                 // https://github.com/rust-lang/rust/issues/82146
-                return Cow::Borrowed(&shorthand_cache[&key]);
+                return shorthand_cache
+                    .get(&key)
+                    .map_or_else(invalid_at_computed_value_time, Cow::Borrowed);
             }
         }
 
@@ -1693,34 +1712,46 @@ impl UnparsedValue {
             parse_substituted(&css, longhand_id, from_shorthand, &context)
         };
         let outcome = if attr_taint.is_empty() {
-            crate::substitution_memo::outcome(&css, longhand_id, from_shorthand, url_data, quirks_mode, parse)
+            crate::substitution_memo::outcome(
+                &css,
+                longhand_id,
+                from_shorthand,
+                url_data,
+                quirks_mode,
+                parse,
+            )
         } else {
-            parse()
+            Rc::new(parse())
         };
-        use crate::substitution_memo::Outcome;
-        let shorthand = match (outcome, from_shorthand) {
+        if let Outcome::Longhand(Some(_)) = *outcome {
+            return shorthand_cache
+                .longhand
+                .insert(outcome)
+                .declaration(0)
+                .map_or_else(invalid_at_computed_value_time, Cow::Borrowed);
+        }
+        let shorthand = match (&*outcome, from_shorthand) {
             (Outcome::Keyword(keyword), _) => {
-                return Cow::Owned(PropertyDeclaration::css_wide_keyword(longhand_id, keyword))
+                return Cow::Owned(PropertyDeclaration::css_wide_keyword(longhand_id, *keyword))
             },
-            (Outcome::Longhand(Some(decl)), _) => return Cow::Owned(decl),
-            (Outcome::Longhand(None), _) | (Outcome::Shorthand(None), _) => {
-                return invalid_at_computed_value_time()
-            },
-            (Outcome::Shorthand(Some(decls)), Some(shorthand)) => {
-                for declaration in decls {
+            (Outcome::Shorthand(Some(declarations)), Some(shorthand)) => {
+                for (index, declaration) in declarations.iter().enumerate() {
                     let longhand = declaration.id().as_longhand().unwrap();
+                    let shared = || (Rc::clone(&outcome), index);
                     if longhand.is_logical() {
                         let writing_mode = computed_context.builder.writing_mode;
-                        shorthand_cache.insert(
+                        shorthand_cache.declarations.insert(
                             (shorthand, longhand.to_physical(writing_mode)),
-                            declaration.clone(),
+                            shared(),
                         );
                     }
-                    shorthand_cache.insert((shorthand, longhand), declaration);
+                    shorthand_cache
+                        .declarations
+                        .insert((shorthand, longhand), shared());
                 }
                 shorthand
             },
-            (Outcome::Shorthand(Some(_)), None) => return invalid_at_computed_value_time(),
+            _ => return invalid_at_computed_value_time(),
         };
 
         let key = (shorthand, longhand_id);
@@ -1748,8 +1779,7 @@ fn parse_substituted(
     longhand_id: LonghandId,
     from_shorthand: Option<ShorthandId>,
     context: &ParserContext,
-) -> crate::substitution_memo::Outcome {
-    use crate::substitution_memo::Outcome;
+) -> Outcome {
     let mut input = Parser::new(css);
     input.skip_whitespace();
     if let Ok(keyword) = input.try_parse(CSSWideKeyword::parse) {

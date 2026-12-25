@@ -28,6 +28,10 @@
 //! kept beside the outcome, so its address cannot be reused while an entry
 //! names it.
 //!
+//! An outcome is shared, never copied: the memo and each cascade that uses it
+//! hold the one parse. A deep copy costs the allocations of a parse, and each
+//! type of value has its own `clone`, in code that nothing else touches.
+//!
 //! Builds with debug assertions, and the feature `keep-old-style-checked`,
 //! parse a remembered text again and require the same outcome.
 
@@ -38,6 +42,7 @@ use rustc_hash::FxHashMap;
 use smallvec::SmallVec;
 use std::cell::RefCell;
 use std::marker::PhantomData;
+use std::rc::Rc;
 
 /// The most outcomes a traversal remembers.
 pub const MAX_OUTCOMES: usize = 1024;
@@ -46,7 +51,7 @@ pub const MAX_OUTCOMES: usize = 1024;
 pub const MAX_TEXT: usize = 512;
 
 /// What parsing a substituted text gave.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Debug, PartialEq)]
 pub(crate) enum Outcome {
     /// A CSS-wide keyword.
     Keyword(CSSWideKeyword),
@@ -54,6 +59,17 @@ pub(crate) enum Outcome {
     Longhand(Option<PropertyDeclaration>),
     /// The shorthand's declarations, or `None` when the text did not parse.
     Shorthand(Option<Vec<PropertyDeclaration>>),
+}
+
+impl Outcome {
+    /// The shorthand's declaration at `index`, or the longhand's at 0.
+    pub(crate) fn declaration(&self, index: usize) -> Option<&PropertyDeclaration> {
+        match self {
+            Self::Keyword(_) => None,
+            Self::Longhand(declaration) => declaration.as_ref().filter(|_| index == 0),
+            Self::Shorthand(declarations) => declarations.as_ref()?.get(index),
+        }
+    }
 }
 
 /// What a text was parsed as.
@@ -68,7 +84,7 @@ struct Entry {
     property: Property,
     quirks: QuirksMode,
     url: UrlExtraData,
-    outcome: Outcome,
+    outcome: Rc<Outcome>,
 }
 
 #[derive(Default)]
@@ -134,9 +150,9 @@ pub(crate) fn outcome(
     url: &UrlExtraData,
     quirks: QuirksMode,
     parse: impl Fn() -> Outcome,
-) -> Outcome {
+) -> Rc<Outcome> {
     if text.len() > MAX_TEXT {
-        return parse();
+        return Rc::new(parse());
     }
     let property = shorthand.map_or(Property::Longhand(longhand), Property::Shorthand);
     let same = |entry: &&Entry| {
@@ -154,7 +170,7 @@ pub(crate) fn outcome(
         ))]
         {
             let fresh = parse();
-            if fresh != known {
+            if fresh != *known {
                 crate::keep_old_style::checked::mismatch(format!(
                     "remembered parse of {text:?} for {longhand:?} differs: {known:?} against {fresh:?}"
                 ));
@@ -162,7 +178,7 @@ pub(crate) fn outcome(
         }
         return known;
     }
-    let parsed = parse();
+    let parsed = Rc::new(parse());
     MEMO.with(|memo| {
         let mut memo = memo.borrow_mut();
         let Some(memo) = memo.as_mut().filter(|memo| memo.outcomes < MAX_OUTCOMES) else {
@@ -204,7 +220,7 @@ mod tests {
             ran.set(ran.get() + 1);
             Outcome::Keyword(CSSWideKeyword::Inherit)
         });
-        assert_eq!(answer, Outcome::Keyword(CSSWideKeyword::Inherit));
+        assert_eq!(*answer, Outcome::Keyword(CSSWideKeyword::Inherit));
         assert!(ran.get() <= 1, "parsed once at most");
         remembered() != before
     }
@@ -243,6 +259,27 @@ mod tests {
         assert!(ask("red", LonghandId::Color, &b, QuirksMode::NoQuirks));
         assert!(ask("red", LonghandId::Color, &a, QuirksMode::Quirks));
         assert_eq!(remembered(), Some(5));
+    }
+
+    #[test]
+    fn a_remembered_outcome_is_the_first_parse_itself() {
+        let url = url("https://a.test/");
+        let ask = || {
+            outcome(
+                "none",
+                LonghandId::Width,
+                None,
+                &url,
+                QuirksMode::NoQuirks,
+                || Outcome::Longhand(None),
+            )
+        };
+        let alone = ask();
+        assert_eq!(Rc::strong_count(&alone), 1, "nothing else holds it");
+        let _traversal = Traversal::enter();
+        let first = ask();
+        assert!(Rc::ptr_eq(&first, &ask()), "shared, not copied");
+        assert_eq!(first.declaration(0), None);
     }
 
     #[test]
