@@ -89,6 +89,30 @@ pub struct ContainerConditions(#[css(iterable)] pub ArcSlice<ContainerCondition>
 /// style container queries.
 pub type AttrReferenceSet = PrecomputedHashSet<LocalName>;
 
+/// VIPER-PATCH(container-query-dependencies): the custom properties of their containers
+/// that a set of `style()` queries reads.
+#[derive(Clone, Debug, Default)]
+pub struct StyleQueryProperties {
+    /// The properties the queries name, and those in their values' `var()`.
+    pub names: PrecomputedHashSet<crate::custom_properties::Name>,
+    /// Whether a query may read a property `names` does not list: one with a
+    /// range, or whose value has an `attr()`, an `env()` or a fallback.
+    pub any: bool,
+}
+
+impl StyleQueryProperties {
+    /// Whether a container whose style went from `old` to `new` changed a
+    /// property that the queries read.
+    pub fn changed(&self, old: &ComputedValues, new: &ComputedValues) -> bool {
+        let (old, new) = (old.custom_properties(), new.custom_properties());
+        self.any
+            || self
+                .names
+                .iter()
+                .any(|name| old.get_for_cssom(name) != new.get_for_cssom(name))
+    }
+}
+
 /// Whether this container uses attr() references and if so whether or not this
 /// is a named or unnamed container query. Used for determining which kind of
 /// restyle hint we need when traversing invalidation.

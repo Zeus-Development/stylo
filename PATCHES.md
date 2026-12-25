@@ -233,6 +233,7 @@ apart from the packaging files.
 | `thread-cache-release` | `stylo`: `thread_cache.rs` (new, with its tests), `bloom.rs`, `sharing/mod.rs`, `lib.rs` | Memory: upstream leaks its bloom filter and style-sharing cache (`Box::leak` behind a thread-local `&'static`), 34.2 KiB a thread, once per thread that styles, because a thread pool's workers may not run thread-local destructors. An embedder that styles on many threads holds them all while idle (Viper #6300: 15 to 17 threads on the heavy pages, 0.4 to 0.6 MiB), and the caches of every thread that exits stay leaked (17 retired frame threads on one page, 582 KiB; about 28 KiB per navigation). Each thread's two caches sit in slots its thread-local holds and a process registry holds weakly: a take moves the cache out (making it when the slot is empty) and its guard puts it back, the thread's exit frees them, and `thread_cache::release_idle` frees from any thread every cache no traversal holds. A second take on one thread makes its own cache instead of panicking. Replaces `thread-cache-miri-root` (section "Retired patches"): nothing is leaked, so Miri's leak check needs no exemption | `stylo` `thread_cache::tests`; Viper's `viper-style` `cascade` `fork_patches::thread_cache_release` and the gate step `miri` | Viper's own; no upstream report | Viper STYLE-THREAD-CACHES-IDLE-1 | 160 / 67 |
 | `sharing-parent-index` | `stylo`: `sharing/by_parent.rs` (new, with its tests), `sharing/mod.rs`, `sharing/checks.rs` | Performance: a style can be shared only between elements whose parents hold the same style `Arc`, and most candidates of the style-sharing cache fail that test: 126,608 of 156,573 on a page of 16,142 elements, where the sharing lookup was 28% of the first style (Viper #6784). Upstream's list linked the candidates, so each miss loaded one, and each candidate that passed had both parents found and borrowed again and its state asked of the tree again. The candidates' parent-style addresses now lie in one small array that both lookups (`share_style_if_possible`, `lookup_by_rules`) walk first, and an element's parent, state and animations are read once per target and kept with a candidate. The order of the tests, the hit moved to the front and the candidate evicted are upstream's, so the same elements share | `stylo` `sharing::by_parent::tests`; Viper's `viper-style` `cascade` `fork_patches::sharing_parent_index` | Viper's own; no upstream report | Viper STYLE-FIRST-PASS-COST-1 | 178 / 74 |
 | `eager-pseudo-skip` | `stylo`: `style_resolver.rs` (with its tests), `stylist.rs` | Performance: a servo build matches five eager pseudo-elements for every matched element and cascades each one some rule matches, then drops a `::before` or `::after` whose `content` generates nothing. A sheet that names every `::before` and `::after` (`*, ::before, ::after { … }`) so has a style computed and dropped for almost every element: 1,554 of 1,608 pseudo-element cascades on a news front page, and on two other pages 97 and 98% of the matchings found no rule (Viper #6784). A `::before` or `::after` is now dropped before its cascade when every `content` its rules declare, at any origin and importance, is written `none` or `normal`; and a pseudo-element that no rule applying to the element names is not matched unless it has its own animations. A caller that forces the pseudo-elements gets every style as before. Builds with debug assertions, or the feature `keep-old-style-checked`, cascade each dropped one and require no content | `stylo` `style_resolver::eager_pseudo_skip_tests`; Viper's `viper-style` `cascade` `fork_patches::eager_pseudo_skip` | Viper's own; no upstream report | Viper STYLE-FIRST-PASS-COST-1 | 121 / 59 |
+| `container-query-dependencies` | `stylo`: `style_resolver.rs`, `data.rs`, `sample_values.rs`, `properties_and_values/value.rs`, `queries/condition.rs`, `stylesheets/container_rule.rs`, `stylist.rs`, `context.rs`, `matching.rs` | Standard: CSS Conditional 5 sections 5 and 6.2. The container conditions that an element's eager pseudo-elements evaluated are kept when no rule matched (a `::before` that only a container query generates left no style to say so, and never appeared); a `style()` query compares values whichever of them came through `attr()`; an embedder may name the custom properties the document's `style()` queries read, and a change of another one matches no reader again | Viper's `viper-style` `cascade` `style_queries` and `containers`; `viper-layout` `incremental` `containers::a_before_only_a_size_query_generates_has_its_box_at_once` | Not offered: upstream's AI usage policy forbids LLM-written code and prose; Viper's own, no upstream report | Viper CONTAINER-STYLE-QUERY-INVALIDATION-1 | 190 / 0 |
 "Lines" counts added lines in the patched file, comments included, above
 and inside the test module. The `miri` proof is Viper's gate step `miri`, which runs
 `viper-style`'s API tests (selectors over Viper's DOM, through these thin
@@ -4397,6 +4398,43 @@ Problem, change, every spot, the Miri commands and the before/after results:
   computed style and every generated `::before` and `::after` of three
   corpus pages.
 - **Commands.** `cargo test -p stylo --features servo --lib eager_pseudo`.
+
+## Patch `container-query-dependencies`
+
+- **Problem.** Three gaps in what a container query's readers follow
+  (Viper #6924).
+  - `StyleResolverForElement::match_pseudo` dropped the matching flags when
+    no rule matched, and an element's own flags never held its
+    pseudo-elements'. So a `::before` that only a container query
+    generates left nothing to say that the element reads a container, and
+    never appeared when the container's size arrived or changed.
+  - A `style()` query compared values with `==`, which tells a value that
+    came through `attr()` from the same value written out (the cascade
+    needs that), so `--x: attr(data-y)` never equalled `style(--x: "1")`.
+  - Any change of a container's custom properties matched every reader
+    below it again, also when no query reads the changed property.
+- **Change.** The flags of every eager pseudo-element's matching are
+  gathered in the resolver and stored as two `ElementDataFlags`, which
+  `ElementData::pseudo_matching_flags` gives an embedder; a cascade without
+  a match keeps them. `Value::same_value` compares without the taint, for
+  `style()` queries alone. `StyleSystemOptions::style_query_properties`
+  takes the custom properties that the document's `style()` queries read
+  (`CascadeData::collect_style_query_properties`); a change that touches
+  none of them hints no child. A range, or a value with `attr()`, `env()`
+  or a fallback, counts as reading any property. `None`, the default,
+  keeps upstream's behaviour.
+- **Spots.** `style/style_resolver.rs` (`ResolvedElementStyles`,
+  `match_pseudo`, `resolve_style`); `style/data.rs` (`ElementDataFlags`,
+  `share_styles`, `set_styles`, `pseudo_matching_flags`);
+  `style/sample_values.rs`; `style/properties_and_values/value.rs`
+  (`same_value`); `style/queries/condition.rs` (`same_values` and
+  `collect_custom_properties`); `style/stylesheets/container_rule.rs`
+  (`StyleQueryProperties`); `style/stylist.rs`; `style/context.rs`;
+  `style/matching.rs` (`accumulate_damage_for`).
+- **Viper proof.** `viper-style`'s `cascade` `style_queries` and
+  `containers` (each case against a restyle from scratch, the unread
+  property counted), and `viper-layout`'s `incremental`
+  `containers::a_before_only_a_size_query_generates_has_its_box_at_once`.
 - **Upstream.** Not offered: upstream's AI usage policy forbids
   LLM-written code and prose. Viper's own; no upstream report.
 
