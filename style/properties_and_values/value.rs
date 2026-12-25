@@ -226,6 +226,16 @@ impl<Component: PartialEq> PartialEq for Value<Component> {
     }
 }
 
+impl<Component: PartialEq> Value<Component> {
+    /// VIPER-PATCH(container-query-dependencies): whether both hold the same value,
+    /// whichever of them came through `attr()`. For a comparison an author
+    /// asks for (a `style()` query), which reads values, not where they come
+    /// from; `==` keeps the taint apart for the cascade.
+    pub fn same_value(&self, other: &Self) -> bool {
+        self.v == other.v
+    }
+}
+
 impl<Component: Animate> Animate for Value<Component> {
     fn animate(&self, other: &Self, procedure: Procedure) -> Result<Self, ()> {
         let v = self.v.animate(&other.v, procedure)?;

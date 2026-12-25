@@ -235,6 +235,7 @@ apart from the packaging files.
 | `eager-pseudo-skip` | `stylo`: `style_resolver.rs` (with its tests), `stylist.rs` | Performance: a servo build matches five eager pseudo-elements for every matched element and cascades each one some rule matches, then drops a `::before` or `::after` whose `content` generates nothing. A sheet that names every `::before` and `::after` (`*, ::before, ::after { … }`) so has a style computed and dropped for almost every element: 1,554 of 1,608 pseudo-element cascades on a news front page, and on two other pages 97 and 98% of the matchings found no rule (Viper #6784). A `::before` or `::after` is now dropped before its cascade when every `content` its rules declare, at any origin and importance, is written `none` or `normal`; and a pseudo-element that no rule applying to the element names is not matched unless it has its own animations. A caller that forces the pseudo-elements gets every style as before. Builds with debug assertions, or the feature `keep-old-style-checked`, cascade each dropped one and require no content | `stylo` `style_resolver::eager_pseudo_skip_tests`; Viper's `viper-style` `cascade` `fork_patches::eager_pseudo_skip` | Viper's own; no upstream report | Viper STYLE-FIRST-PASS-COST-1 | 121 / 59 |
 | `has-compound-state-reset` | `stylo`: `invalidation/element/invalidation_map.rs` (with its tests) | Correctness: a `:has()` argument's compounds are filed right to left for invalidation, and the collector kept what it had noted of one compound for the next: once a compound was filed under an id, a class, an attribute or a tree-structural state, a compound to its left with a type alone, or none, was never filed. Under `div:has(section ~ .c)` a `section` inserted before a `.c` restyled nothing. Each compound now starts unfiled | `stylo` `invalidation::element::invalidation_map::has_compound_state_reset_tests`; Viper's `viper-style` `cascade` `fork_patches::has_compound_state` | A backport of upstream's `a971ee94` (2026-11-09, after `v0.22.0`): retired by the next base that holds it | Viper STYLE-HAS-TYPE-COMPOUND-DEPS-1 | 6 / 59 |
 | `has-next-sibling-stand-in` | `stylo`: `invalidation/element/relative_selector.rs` | Correctness: the walk from an inserted element skips a `:has()` compound when a sibling of the element matches it too and so stands in for it, the previous sibling or, without one, the next. Under a compound with `~` or `+` to its right the next sibling cannot: what follows the element need not follow that sibling. Under `div:has(.a ~ .c)` an `.a` inserted before a lone `.a.c` restyled nothing. Only a previous sibling stands in for such a compound now | Viper's `viper-style` `cascade` `fork_patches::has_compound_state` and `cascade_properties an_element_inserted_before_its_stand_in_restyles_the_has_anchor` | Upstream's main has the same code (2026-12-25). Candidate; draft to the owner first | Viper STYLE-HAS-TYPE-COMPOUND-DEPS-1 | 13 / 0 |
+| `container-query-dependencies` | `stylo`: `style_resolver.rs`, `data.rs`, `sample_values.rs`, `properties_and_values/value.rs`, `queries/condition.rs`, `stylesheets/container_rule.rs`, `stylist.rs`, `context.rs`, `matching.rs` | Standard: CSS Conditional 5 sections 5 and 6.2. The container conditions that an element's eager pseudo-elements evaluated are kept when no rule matched (a `::before` that only a container query generates left no style to say so, and never appeared); a `style()` query compares values whichever of them came through `attr()`; an embedder may name the custom properties the document's `style()` queries read, and a change of another one matches no reader again | Viper's `viper-style` `cascade` `style_queries` and `containers`; `viper-layout` `incremental` `containers::a_before_only_a_size_query_generates_has_its_box_at_once` | Not offered: upstream's AI usage policy forbids LLM-written code and prose; Viper's own, no upstream report | Viper CONTAINER-STYLE-QUERY-INVALIDATION-1 | 190 / 0 |
 "Lines" counts added lines in the patched file, comments included, above
 and inside the test module. The `miri` proof is Viper's gate step `miri`, which runs
 `viper-style`'s API tests (selectors over Viper's DOM, through these thin
@@ -4399,6 +4400,43 @@ Problem, change, every spot, the Miri commands and the before/after results:
   computed style and every generated `::before` and `::after` of three
   corpus pages.
 - **Commands.** `cargo test -p stylo --features servo --lib eager_pseudo`.
+
+## Patch `container-query-dependencies`
+
+- **Problem.** Three gaps in what a container query's readers follow
+  (Viper #6924).
+  - `StyleResolverForElement::match_pseudo` dropped the matching flags when
+    no rule matched, and an element's own flags never held its
+    pseudo-elements'. So a `::before` that only a container query
+    generates left nothing to say that the element reads a container, and
+    never appeared when the container's size arrived or changed.
+  - A `style()` query compared values with `==`, which tells a value that
+    came through `attr()` from the same value written out (the cascade
+    needs that), so `--x: attr(data-y)` never equalled `style(--x: "1")`.
+  - Any change of a container's custom properties matched every reader
+    below it again, also when no query reads the changed property.
+- **Change.** The flags of every eager pseudo-element's matching are
+  gathered in the resolver and stored as two `ElementDataFlags`, which
+  `ElementData::pseudo_matching_flags` gives an embedder; a cascade without
+  a match keeps them. `Value::same_value` compares without the taint, for
+  `style()` queries alone. `StyleSystemOptions::style_query_properties`
+  takes the custom properties that the document's `style()` queries read
+  (`CascadeData::collect_style_query_properties`); a change that touches
+  none of them hints no child. A range, or a value with `attr()`, `env()`
+  or a fallback, counts as reading any property. `None`, the default,
+  keeps upstream's behaviour.
+- **Spots.** `style/style_resolver.rs` (`ResolvedElementStyles`,
+  `match_pseudo`, `resolve_style`); `style/data.rs` (`ElementDataFlags`,
+  `share_styles`, `set_styles`, `pseudo_matching_flags`);
+  `style/sample_values.rs`; `style/properties_and_values/value.rs`
+  (`same_value`); `style/queries/condition.rs` (`same_values` and
+  `collect_custom_properties`); `style/stylesheets/container_rule.rs`
+  (`StyleQueryProperties`); `style/stylist.rs`; `style/context.rs`;
+  `style/matching.rs` (`accumulate_damage_for`).
+- **Viper proof.** `viper-style`'s `cascade` `style_queries` and
+  `containers` (each case against a restyle from scratch, the unread
+  property counted), and `viper-layout`'s `incremental`
+  `containers::a_before_only_a_size_query_generates_has_its_box_at_once`.
 - **Upstream.** Not offered: upstream's AI usage policy forbids
   LLM-written code and prose. Viper's own; no upstream report.
 
