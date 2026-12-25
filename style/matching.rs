@@ -1028,6 +1028,11 @@ trait PrivateMatchMethods: TElement {
     }
 }
 
+/// SCRATCH viper#6893: the A side of an A/B in one binary: `box-sizing:
+/// inherit` counts as any other explicit `inherit`, as upstream has it.
+pub static BOX_SIZING_AS_UPSTREAM: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
 /// Whether we need to recascade children for a change in non-inherited properties.
 // VIPER-PATCH(keep-old-style): crate-visible, for the checked mode.
 pub(crate) fn need_to_unconditionally_recascade_for_reset_change(
@@ -1059,6 +1064,13 @@ pub(crate) fn need_to_unconditionally_recascade_for_reset_change(
         if old_display.is_ruby_type() != new_display.is_ruby_type() {
             return true;
         }
+    }
+
+    // VIPER-PATCH(box-sizing-inherit-recascade): a child that inherits
+    // `box-sizing` has no flag that says so (`inherit_box_sizing`).
+    if old_values.get_position().clone_box_sizing() != new_values.get_position().clone_box_sizing()
+    {
+        return true;
     }
 
     // Children with justify-items: auto may depend on our

@@ -2616,7 +2616,18 @@ impl<'a> StyleBuilder<'a> {
             self.inherited_style.get_${property.style_struct.name_lower}();
 
         self.modified_reset = true;
+        % if property.ident == "box_sizing":
+        // VIPER-PATCH(box-sizing-inherit-recascade): a parent's changed
+        // `box-sizing` recascades its children by itself
+        // (`need_to_unconditionally_recascade_for_reset_change`), so a child
+        // of the common `* { box-sizing: inherit }` need not follow every
+        // other reset change of its parent.
+        if crate::matching::BOX_SIZING_AS_UPSTREAM.load(std::sync::atomic::Ordering::Relaxed) {
+            self.add_flags(ComputedValueFlags::INHERITS_RESET_STYLE);
+        }
+        % else:
         self.add_flags(ComputedValueFlags::INHERITS_RESET_STYLE);
+        % endif
 
         % if property.ident == "content" or property.ident == "display":
         self.add_flags(ComputedValueFlags::DISPLAY_OR_CONTENT_DEPEND_ON_INHERITED_STYLE);
