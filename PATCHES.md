@@ -233,6 +233,7 @@ apart from the packaging files.
 | `thread-cache-release` | `stylo`: `thread_cache.rs` (new, with its tests), `bloom.rs`, `sharing/mod.rs`, `lib.rs` | Memory: upstream leaks its bloom filter and style-sharing cache (`Box::leak` behind a thread-local `&'static`), 34.2 KiB a thread, once per thread that styles, because a thread pool's workers may not run thread-local destructors. An embedder that styles on many threads holds them all while idle (Viper #6300: 15 to 17 threads on the heavy pages, 0.4 to 0.6 MiB), and the caches of every thread that exits stay leaked (17 retired frame threads on one page, 582 KiB; about 28 KiB per navigation). Each thread's two caches sit in slots its thread-local holds and a process registry holds weakly: a take moves the cache out (making it when the slot is empty) and its guard puts it back, the thread's exit frees them, and `thread_cache::release_idle` frees from any thread every cache no traversal holds. A second take on one thread makes its own cache instead of panicking. Replaces `thread-cache-miri-root` (section "Retired patches"): nothing is leaked, so Miri's leak check needs no exemption | `stylo` `thread_cache::tests`; Viper's `viper-style` `cascade` `fork_patches::thread_cache_release` and the gate step `miri` | Viper's own; no upstream report | Viper STYLE-THREAD-CACHES-IDLE-1 | 160 / 67 |
 | `sharing-parent-index` | `stylo`: `sharing/by_parent.rs` (new, with its tests), `sharing/mod.rs`, `sharing/checks.rs` | Performance: a style can be shared only between elements whose parents hold the same style `Arc`, and most candidates of the style-sharing cache fail that test: 126,608 of 156,573 on a page of 16,142 elements, where the sharing lookup was 28% of the first style (Viper #6784). Upstream's list linked the candidates, so each miss loaded one, and each candidate that passed had both parents found and borrowed again and its state asked of the tree again. The candidates' parent-style addresses now lie in one small array that both lookups (`share_style_if_possible`, `lookup_by_rules`) walk first, and an element's parent, state and animations are read once per target and kept with a candidate. The order of the tests, the hit moved to the front and the candidate evicted are upstream's, so the same elements share | `stylo` `sharing::by_parent::tests`; Viper's `viper-style` `cascade` `fork_patches::sharing_parent_index` | Viper's own; no upstream report | Viper STYLE-FIRST-PASS-COST-1 | 178 / 74 |
 | `eager-pseudo-skip` | `stylo`: `style_resolver.rs` (with its tests), `stylist.rs` | Performance: a servo build matches five eager pseudo-elements for every matched element and cascades each one some rule matches, then drops a `::before` or `::after` whose `content` generates nothing. A sheet that names every `::before` and `::after` (`*, ::before, ::after { … }`) so has a style computed and dropped for almost every element: 1,554 of 1,608 pseudo-element cascades on a news front page, and on two other pages 97 and 98% of the matchings found no rule (Viper #6784). A `::before` or `::after` is now dropped before its cascade when every `content` its rules declare, at any origin and importance, is written `none` or `normal`; and a pseudo-element that no rule applying to the element names is not matched unless it has its own animations. A caller that forces the pseudo-elements gets every style as before. Builds with debug assertions, or the feature `keep-old-style-checked`, cascade each dropped one and require no content | `stylo` `style_resolver::eager_pseudo_skip_tests`; Viper's `viper-style` `cascade` `fork_patches::eager_pseudo_skip` | Viper's own; no upstream report | Viper STYLE-FIRST-PASS-COST-1 | 121 / 59 |
+| `has-compound-state-reset` | `stylo`: `invalidation/element/invalidation_map.rs` (with its tests) | Correctness: a `:has()` argument's compounds are filed right to left for invalidation, and the collector kept what it had noted of one compound for the next: once a compound was filed under an id, a class, an attribute or a tree-structural state, a compound to its left with a type alone, or none, was never filed. Under `div:has(section ~ .c)` a `section` inserted before a `.c` restyled nothing. Each compound now starts unfiled | `stylo` `invalidation::element::invalidation_map::has_compound_state_reset_tests`; Viper's `viper-style` `cascade` `fork_patches::has_compound_state` | Upstream's own fix, `a971ee94` (2026-11-09, after `v0.22.0`): retired by the next base that holds it | Viper STYLE-HAS-TYPE-COMPOUND-DEPS-1 | 6 / 59 |
 "Lines" counts added lines in the patched file, comments included, above
 and inside the test module. The `miri` proof is Viper's gate step `miri`, which runs
 `viper-style`'s API tests (selectors over Viper's DOM, through these thin
@@ -4399,6 +4400,34 @@ Problem, change, every spot, the Miri commands and the before/after results:
 - **Commands.** `cargo test -p stylo --features servo --lib eager_pseudo`.
 - **Upstream.** Not offered: upstream's AI usage policy forbids
   LLM-written code and prose. Viper's own; no upstream report.
+
+## Patch `has-compound-state-reset`
+
+- **Problem.** `RelativeSelectorDependencyCollector::visit_whole_selector`
+  visits a `:has()` argument's compounds right to left and files each under
+  an id, a class, an attribute name or a state it requires, or, when it has
+  none (`added_entry` is unset), under its type or `*`. It reset
+  `compound_state` for each compound but not `compound_state_attributes`,
+  made once per relative selector. So once a compound was filed,
+  `added_entry` stayed set and a compound to its left with a type alone, or
+  none, was filed nowhere; the tree-structural states noted for a compound
+  were also filed again for those to its left. An inserted or removed element
+  that only such a compound matches (`section` in `div:has(section ~ .c)` or
+  `div:has(+ section .c)`) then restyled no anchor.
+- **Change.** `compound_state_attributes` is reset with `compound_state`, as
+  `SelectorDependencyCollector` does for its own.
+- **Spots.** `style/invalidation/element/invalidation_map.rs`
+  (`visit_whole_selector`).
+- **Fork tests.** `has_compound_state_reset_tests`: the entries filed for a
+  type or `*` left of a class, two types left of a class, a class or a type
+  left of `:first-child`, and compounds that have their own key.
+- **Viper proof.** `viper-style`'s `cascade`
+  `fork_patches::has_compound_state`, and the three shapes in
+  `cascade_properties`.
+- **Commands.** `cargo test -p stylo --features servo --lib`.
+- **Upstream.** Upstream made the same change in `a971ee94` (2026-11-09),
+  after `v0.22.0`; nothing to offer. The next base that holds it retires this
+  patch.
 
 ## Retired patches
 

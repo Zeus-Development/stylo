@@ -1317,6 +1317,12 @@ impl<'a, 'b> RelativeSelectorDependencyCollector<'a, 'b> {
         loop {
             // Reset the compound state.
             self.compound_state = PerCompoundState::new(index);
+            // VIPER-PATCH(has-compound-state-reset): each compound starts unfiled.
+            // A compound already filed under an id, a class or an attribute
+            // left `added_entry` set for every compound to its left, so one
+            // with a type alone, or none, was never filed (Selectors 4
+            // section 4.5). Upstream's own fix, a971ee94.
+            self.compound_state_attributes = RelativeSelectorCompoundStateAttributes::new();
 
             let (keep_traversing, index_offset) = visit_all_in_iter_compound(self, &mut iter);
 
@@ -1627,5 +1633,67 @@ impl<'a, 'b> SelectorVisitor for RelativeSelectorDependencyCollector<'a, 'b> {
             return false;
         }
         true
+    }
+}
+
+// VIPER-PATCH(has-compound-state-reset): every compound of a `:has()` argument
+// is filed, whatever the compounds to its right are filed under.
+#[cfg(all(test, feature = "servo"))]
+mod has_compound_state_reset_tests {
+    use super::*;
+    use crate::selector_parser::SelectorParser;
+    use crate::stylesheets::UrlExtraData;
+
+    /// How many dependencies `selector`'s `:has()` files under each of the type
+    /// `section`, `*`, the class `c` and the tree-structural states.
+    fn filed(selector: &str) -> [usize; 4] {
+        let url = UrlExtraData::from(::url::Url::parse("about:blank").unwrap());
+        let list = SelectorParser::parse_author_origin_no_namespace(selector, &url).unwrap();
+        let (mut map, mut relative) = (InvalidationMap::new(), InvalidationMap::new());
+        let mut additional = AdditionalRelativeSelectorInvalidationMap::new();
+        for selector in list.slice() {
+            note_selector_for_invalidation(
+                selector,
+                QuirksMode::NoQuirks,
+                &mut map,
+                &mut relative,
+                &mut additional,
+                None,
+                None,
+            )
+            .unwrap();
+        }
+        let types = additional.type_to_selector.get(&LocalName::from("section"));
+        let classes = relative
+            .class_to_selector
+            .get(&Atom::from("c"), QuirksMode::NoQuirks);
+        [
+            types.map_or(0, |d| d.len()),
+            additional.any_to_selector.len(),
+            classes.map_or(0, |d| d.len()),
+            additional.ts_state_to_selector.len(),
+        ]
+    }
+
+    #[test]
+    fn a_compound_left_of_a_filed_one_is_filed() {
+        assert_eq!(filed("div:has(section ~ .c)"), [1, 0, 1, 0]);
+        assert_eq!(filed("div:has(+ section .c)"), [1, 0, 1, 0]);
+        assert_eq!(filed("div:has(> * > .c)"), [0, 1, 1, 0]);
+        assert_eq!(filed("div:has(section > section > .c)"), [2, 0, 1, 0]);
+    }
+
+    #[test]
+    fn a_compound_takes_no_state_from_the_one_to_its_right() {
+        // `.c` has no position of its own: only `:first-child` files one.
+        assert_eq!(filed("div:has(.c > :first-child)"), [0, 0, 1, 1]);
+        assert_eq!(filed("div:has(section > :first-child)"), [1, 0, 0, 1]);
+    }
+
+    #[test]
+    fn a_compound_with_its_own_key_is_filed_once() {
+        assert_eq!(filed("div:has(section.c)"), [0, 0, 1, 0]);
+        assert_eq!(filed("div:has(.c)"), [0, 0, 1, 0]);
+        assert_eq!(filed("div:has(section)"), [1, 0, 0, 0]);
     }
 }
