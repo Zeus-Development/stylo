@@ -1530,6 +1530,15 @@ impl ElementAnimationSet {
         self.cancel_active_transitions();
     }
 
+    // VIPER-PATCH(keyframes-display)
+    /// Cancels the animations `animation-name` made, not script's.
+    pub(crate) fn cancel_css_animations(&mut self) {
+        let css = self.animations.iter_mut();
+        for animation in css.filter(|animation| animation.script.is_none()) {
+            animation.state = AnimationState::Canceled;
+        }
+    }
+
     fn cancel_active_transitions(&mut self) {
         for transition in self.transitions.iter_mut() {
             if transition.state != AnimationState::Finished {

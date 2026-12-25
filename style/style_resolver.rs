@@ -191,9 +191,11 @@ fn eager_pseudo_is_definitely_not_generated(
 
     // VIPER-PATCH(keyframes-display): a `display: none` its animations may give
     // keeps the style, since dropping it cancels them (CSS Animations 2,
-    // "Owning element": only `none` without them ends them). The embedder ends
-    // them when it is (`ElementAnimationSet::underlying_display_none`).
+    // "Owning element": only `none` without them ends them), and so does one
+    // that names animations, which may start one that displays it. The embedder
+    // ends them (`ElementAnimationSet::underlying_display_none`).
     let hidden = style.get_box().clone_display() == Display::None
+        && !style.get_ui().specifies_animations()
         && !style.rules().has_animation_or_transition_rules();
     hidden || style.ineffective_content_property()
 }

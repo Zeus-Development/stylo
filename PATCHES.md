@@ -108,7 +108,8 @@ STYLO-PIN-C adds `servo-scrollbars-margin-trim`, `servo-paged-media` and
 to `stylo`; Viper's STYLE-THREAD-CACHES-IDLE-1 retires
 `thread-cache-miri-root` for `thread-cache-release` (`stylo`); Viper's
 STYLE-FIRST-PASS-COST-1 adds `sharing-parent-index` and
-`eager-pseudo-skip` to `stylo`.
+`eager-pseudo-skip` to `stylo`; Viper's KEYFRAMES-DISPLAY-1 adds
+`keyframes-display` to `stylo` and `stylo_static_prefs`.
 The other four directories equal the base commit's. V10b part 4a pins no new
 crate; on 2026-10-15 it checked the two crates it patches again, as above:
 the `.crate` SHA-256 of `selectors` 0.41.0 and `stylo` 0.22.0 still equals
@@ -233,6 +234,7 @@ apart from the packaging files.
 | `thread-cache-release` | `stylo`: `thread_cache.rs` (new, with its tests), `bloom.rs`, `sharing/mod.rs`, `lib.rs` | Memory: upstream leaks its bloom filter and style-sharing cache (`Box::leak` behind a thread-local `&'static`), 34.2 KiB a thread, once per thread that styles, because a thread pool's workers may not run thread-local destructors. An embedder that styles on many threads holds them all while idle (Viper #6300: 15 to 17 threads on the heavy pages, 0.4 to 0.6 MiB), and the caches of every thread that exits stay leaked (17 retired frame threads on one page, 582 KiB; about 28 KiB per navigation). Each thread's two caches sit in slots its thread-local holds and a process registry holds weakly: a take moves the cache out (making it when the slot is empty) and its guard puts it back, the thread's exit frees them, and `thread_cache::release_idle` frees from any thread every cache no traversal holds. A second take on one thread makes its own cache instead of panicking. Replaces `thread-cache-miri-root` (section "Retired patches"): nothing is leaked, so Miri's leak check needs no exemption | `stylo` `thread_cache::tests`; Viper's `viper-style` `cascade` `fork_patches::thread_cache_release` and the gate step `miri` | Viper's own; no upstream report | Viper STYLE-THREAD-CACHES-IDLE-1 | 160 / 67 |
 | `sharing-parent-index` | `stylo`: `sharing/by_parent.rs` (new, with its tests), `sharing/mod.rs`, `sharing/checks.rs` | Performance: a style can be shared only between elements whose parents hold the same style `Arc`, and most candidates of the style-sharing cache fail that test: 126,608 of 156,573 on a page of 16,142 elements, where the sharing lookup was 28% of the first style (Viper #6784). Upstream's list linked the candidates, so each miss loaded one, and each candidate that passed had both parents found and borrowed again and its state asked of the tree again. The candidates' parent-style addresses now lie in one small array that both lookups (`share_style_if_possible`, `lookup_by_rules`) walk first, and an element's parent, state and animations are read once per target and kept with a candidate. The order of the tests, the hit moved to the front and the candidate evicted are upstream's, so the same elements share | `stylo` `sharing::by_parent::tests`; Viper's `viper-style` `cascade` `fork_patches::sharing_parent_index` | Viper's own; no upstream report | Viper STYLE-FIRST-PASS-COST-1 | 178 / 74 |
 | `eager-pseudo-skip` | `stylo`: `style_resolver.rs` (with its tests), `stylist.rs` | Performance: a servo build matches five eager pseudo-elements for every matched element and cascades each one some rule matches, then drops a `::before` or `::after` whose `content` generates nothing. A sheet that names every `::before` and `::after` (`*, ::before, ::after { … }`) so has a style computed and dropped for almost every element: 1,554 of 1,608 pseudo-element cascades on a news front page, and on two other pages 97 and 98% of the matchings found no rule (Viper #6784). A `::before` or `::after` is now dropped before its cascade when every `content` its rules declare, at any origin and importance, is written `none` or `normal`; and a pseudo-element that no rule applying to the element names is not matched unless it has its own animations. A caller that forces the pseudo-elements gets every style as before. Builds with debug assertions, or the feature `keep-old-style-checked`, cascade each dropped one and require no content | `stylo` `style_resolver::eager_pseudo_skip_tests`; Viper's `viper-style` `cascade` `fork_patches::eager_pseudo_skip` | Viper's own; no upstream report | Viper STYLE-FIRST-PASS-COST-1 | 121 / 59 |
+| `keyframes-display` | `stylo`: `servo/animation.rs` (with its tests), `matching.rs`, `style_resolver.rs`; `stylo_static_prefs`: `preferences.toml` | Standard: CSS Display 4 ("Animating and Interpolating display") animates `display` discretely, `none` held only at the end it belongs to, and CSS Animations 2 ("Owning element") ends an element's animations only when its `display` is `none` without them. Upstream's servo build dropped `display` from every `@keyframes`, so a keyframed `display: none` never hid anything. `display` now stays in keyframes, and the preference that also decides its interpolation is on; the set records whether the element is `display: none` without animations, for the embedder to end them; an element that is, and was not displayed before the restyle, starts none; a `::before` or `::after` an animation hides keeps its style, whose loss would cancel the animation; and an infinite animation keeps its iterations over an update from style, which each hiding makes | `stylo` `servo::animation::keyframes_display_tests`; Viper's `viper-style` `animation::updates::tests::keyframes_display` | Not offered: upstream's AI usage policy forbids LLM-written code and prose; Viper's own, no upstream report | Viper KEYFRAMES-DISPLAY-1 | @@CODE@@ / @@TESTS@@ |
 "Lines" counts added lines in the patched file, comments included, above
 and inside the test module. The `miri` proof is Viper's gate step `miri`, which runs
 `viper-style`'s API tests (selectors over Viper's DOM, through these thin
@@ -4399,6 +4401,60 @@ Problem, change, every spot, the Miri commands and the before/after results:
 - **Commands.** `cargo test -p stylo --features servo --lib eager_pseudo`.
 - **Upstream.** Not offered: upstream's AI usage policy forbids
   LLM-written code and prose. Viper's own; no upstream report.
+
+## Patch `keyframes-display`
+
+- **Problem.** CSS Display 4, "Animating and Interpolating display", makes
+  `display` animate discretely, and between `none` and another value every
+  progress inside `(0, 1)` gives the other value. CSS Animations 2, "Owning
+  element", ends an element's animations at `display: none` only when it
+  computes to `none` without the Animations and Transitions origins too, and
+  starts them when an element that computed so is displayed. A servo build
+  dropped `display` from `@keyframes` twice, in the property set of
+  `KeyframesAnimation` (behind the preference
+  `layout.css.display-animations.enabled`, off by default) and, always, in
+  `IntermediateComputedKeyframe::update_from_step`, whose comment calls it
+  "only animatable from SMIL". So a keyframed `display: none` on an element
+  or a `::before` never hid it (Viper #7003).
+- **Change.**
+  - The preference is on, and `update_from_step` keeps `display`. The same
+    preference takes `Animate for Display` from a flip at the half to the
+    rule above. It gates nothing else in a servo build.
+  - `ElementAnimationSet::underlying_display_none` records, with the
+    underlying values, whether the element is `display: none` without
+    animations and transitions. The embedder ends the animations by it.
+  - `update_animations_for_new_style` takes whether animations may start: not
+    on an element that is `display: none` without them and was so before the
+    restyle. An element displayed until then may start the animation that
+    keeps it displayed.
+  - `eager_pseudo_is_definitely_not_generated` keeps a `::before` or
+    `::after` that computes to `display: none` while its rules hold an
+    animations or transitions level: the traversal cancels the animations of
+    a pseudo-element without a style.
+  - `update_from_other` keeps an infinite animation's completed iterations,
+    as it does a finite one's: `started_at` stays that of the current
+    iteration, so the animation's time fell back at every update, and one
+    follows each change from or to `display: none`.
+- **Not changed.** `update_transitions_for_new_style` still ends an element's
+  transitions when its new style is `display: none`, so a transition of
+  `display` to `none` starts none.
+- **Spots.** `stylo_static_prefs/preferences.toml`;
+  `style/servo/animation.rs` (`update_from_step`, `update_from_other`,
+  `ElementAnimationSet`, `update_underlying_values`,
+  `update_animations_for_new_style`); `style/matching.rs`
+  (`process_animations_for_style`); `style/style_resolver.rs`
+  (`eager_pseudo_is_definitely_not_generated`).
+- **Fork tests.** `keyframes_display_tests`: `none` is held only at its own
+  end, both ways, and filled; two shown values flip at the half; an update
+  keeps an infinite animation's iterations.
+- **Viper proof.** `viper-style`'s
+  `animation::updates::tests::keyframes_display`: elements and `::before`s
+  hidden, filled and shown again, an animation that keeps an element
+  displayed, the animations below a hidden element, and script's.
+- **Commands.** `cargo test -p stylo --features servo --lib keyframes_display`.
+- **Upstream.** Not offered: upstream's AI usage policy forbids LLM-written
+  code and prose. Upstream's main has the same two checks (2026-12-23). No
+  upstream report.
 
 ## Retired patches
 
