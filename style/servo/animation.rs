@@ -734,6 +734,12 @@ impl Animation {
         animation
     }
 
+    // VIPER-PATCH(keyframes-display)
+    /// Whether this animation's keyframes give a value of `property`.
+    pub fn animates(&self, property: PropertyDeclarationId) -> bool {
+        self.animating_properties.contains(property)
+    }
+
     /// Whether or not this animation is cancelled by changes from a new style.
     fn is_cancelled_in_new_style(&self, new_style: &Arc<ComputedValues>) -> bool {
         // VIPER-PATCH(script-animations): no entry owns a script's.
