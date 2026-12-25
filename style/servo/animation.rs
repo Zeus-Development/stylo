@@ -213,15 +213,13 @@ impl IntermediateComputedKeyframe {
             KeyframesStepValue::Declarations { ref block } => block,
         };
 
-        // Filter out !important, non-animatable properties, and the
-        // 'display' property (which is only animatable from SMIL).
+        // Filter out !important and non-animatable properties.
+        //
+        // VIPER-PATCH(keyframes-display): `display` stays, as CSS Display 4
+        // animates it; upstream dropped it here ("only animatable from SMIL").
         let guard = block.read_with(&guard);
         for declaration in guard.normal_declaration_iter() {
             if let PropertyDeclarationId::Longhand(id) = declaration.id() {
-                if id == LonghandId::Display {
-                    continue;
-                }
-
                 if !id.is_animatable() {
                     continue;
                 }
@@ -970,6 +968,14 @@ impl Animation {
                 (
                     &mut KeyframesIterationState::Finite(ref mut iters, _),
                     KeyframesIterationState::Finite(old_iters, _),
+                )
+                // VIPER-PATCH(keyframes-display): an infinite animation too:
+                // `started_at` stays that of its current iteration, so
+                // dropping the count would move its current time back, at
+                // each update a keyframed `display: none` makes.
+                | (
+                    &mut KeyframesIterationState::Infinite(ref mut iters),
+                    KeyframesIterationState::Infinite(old_iters),
                 ) => *iters = old_iters,
                 _ => {},
             }
@@ -1432,6 +1438,13 @@ pub struct ElementAnimationSet {
     /// The keyframes of animations script made or gave new keyframes, which
     /// the element's next restyle turns into animations or their new steps.
     pub script_keyframes: Vec<ScriptKeyframes>,
+
+    // VIPER-PATCH(keyframes-display)
+    /// Whether the element's `display` computes to `none` without animations
+    /// and transitions, as of its last restyle with a CSS animation. Only
+    /// then does its `display: none` end them (CSS Animations 2, "Owning
+    /// element"): one an animation gives does not.
+    pub underlying_display_none: bool,
 }
 
 // VIPER-PATCH(script-animations)
@@ -1606,6 +1619,8 @@ impl ElementAnimationSet {
     /// set dirty when one changed so that the element cascades them again
     /// (Web Animations 1: an implicit keyframe follows its underlying value).
     pub fn update_underlying_values(&mut self, underlying_style: &ComputedValues) {
+        // VIPER-PATCH(keyframes-display)
+        self.underlying_display_none = underlying_style.get_box().clone_display().is_none();
         for animation in self.animations.iter_mut() {
             let values = underlying_values(&animation.animating_properties, underlying_style);
             if values != animation.underlying_values {
@@ -1623,6 +1638,8 @@ impl ElementAnimationSet {
         context: &SharedStyleContext,
         new_style: &Arc<ComputedValues>,
         resolver: &mut StyleResolverForElement<E>,
+        // VIPER-PATCH(keyframes-display): whether it may start animations.
+        may_start: bool,
     ) where
         E: TElement,
     {
@@ -1632,7 +1649,10 @@ impl ElementAnimationSet {
             }
         }
 
-        maybe_start_animations(element, &context, &new_style, self, resolver);
+        // VIPER-PATCH(keyframes-display)
+        if may_start {
+            maybe_start_animations(element, &context, &new_style, self, resolver);
+        }
     }
 
     /// Update our transitions given a new style, canceling or starting new animations
@@ -2762,6 +2782,73 @@ mod keyframe_extrapolation_tests {
         from_style.extrapolated_progress = None;
         animation.update_from_other(&from_style, 0.);
         assert_eq!(animation.extrapolated_progress, Some(1.5));
+    }
+}
+
+// VIPER-PATCH(keyframes-display)
+#[cfg(test)]
+mod keyframes_display_tests {
+    //! `display` between two keyframes (CSS Display 4, "Animating and
+    //! Interpolating display"), and an infinite animation's iterations over
+    //! an update from style.
+
+    use super::underlying_value_tests::{animation, sample_map, step, value};
+    use super::*;
+    use crate::properties::OwnedPropertyDeclarationId;
+    use crate::values::computed::Display;
+
+    /// The `display` a 100 ms linear animation from `from` to `to`, filling
+    /// both ways, gives at `now`.
+    fn at(from: Display, to: Display, now: f64) -> Display {
+        let display = |value| {
+            AnimationValueOrReference::AnimationValue(AnimationValue::Display(value))
+        };
+        let mut animation = animation(vec![step(0., display(from)), step(1., display(to))], 1.);
+        animation.fill_mode = AnimationFillMode::Both;
+        let map = sample_map(&animation, now);
+        match map.get(&OwnedPropertyDeclarationId::Longhand(LonghandId::Display)) {
+            Some(AnimationValue::Display(display)) => *display,
+            other => panic!("no display: {:?}", other),
+        }
+    }
+
+    #[test]
+    fn none_is_held_only_at_its_own_end() {
+        let (none, block) = (Display::None, Display::Block);
+        for (now, from_none, to_none) in [
+            (-10., none, block),
+            (0., none, block),
+            (1., block, block),
+            (50., block, block),
+            (99., block, block),
+            (100., block, none),
+            (200., block, none),
+        ] {
+            assert_eq!(at(none, block, now), from_none, "none to block at {now}");
+            assert_eq!(at(block, none, now), to_none, "block to none at {now}");
+        }
+    }
+
+    #[test]
+    fn two_shown_values_flip_at_the_half() {
+        let (block, flex) = (Display::Block, Display::Flex);
+        assert_eq!(at(block, flex, 49.), block);
+        assert_eq!(at(block, flex, 50.), flex);
+    }
+
+    #[test]
+    fn an_update_keeps_an_infinite_animations_iterations() {
+        let mut from_style = animation(vec![step(0., value(1.)), step(1., value(0.))], 1.);
+        from_style.iteration_state = KeyframesIterationState::Infinite(0.);
+        let mut animation = from_style.clone();
+        animation.iteration_state = KeyframesIterationState::Infinite(3.);
+        animation.started_at = 300.;
+        animation.update_from_other(&from_style, 350.);
+        assert_eq!(animation.started_at, 300.);
+        assert!(matches!(
+            animation.iteration_state,
+            KeyframesIterationState::Infinite(done) if done == 3.
+        ));
     }
 }
 

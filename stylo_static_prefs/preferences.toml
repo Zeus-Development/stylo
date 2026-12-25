@@ -26,7 +26,11 @@
 # `cross_fade::cross_fade_parses_and_computes`.
 "layout.css.cross-fade.enabled" = true
 "layout.css.custom-media.enabled" = false
-"layout.css.display-animations.enabled" = false
+# VIPER-PATCH(keyframes-display): `display` animates, and between `none` and
+# another value every progress inside (0, 1) gives the other value (CSS
+# Display 4, "Animating and Interpolating display"); upstream's servo default
+# drops it from `@keyframes` and flips it at the half.
+"layout.css.display-animations.enabled" = true
 "layout.css.ellipse-corners.enabled" = false
 "layout.css.fit-content-function.enabled" = true
 "layout.css.font-palette.enabled" = false

@@ -189,7 +189,13 @@ fn eager_pseudo_is_definitely_not_generated(
         return false;
     }
 
-    style.get_box().clone_display() == Display::None || style.ineffective_content_property()
+    // VIPER-PATCH(keyframes-display): a `display: none` its animations may give
+    // keeps the style, since dropping it cancels them (CSS Animations 2,
+    // "Owning element": only `none` without them ends them). The embedder ends
+    // them when it is (`ElementAnimationSet::underlying_display_none`).
+    let hidden = style.get_box().clone_display() == Display::None
+        && !style.rules().has_animation_or_transition_rules();
+    hidden || style.ineffective_content_property()
 }
 
 impl<'a, 'ctx, 'le, E> StyleResolverForElement<'a, 'ctx, 'le, E>
