@@ -12,6 +12,8 @@ pub struct SimpleBucketsMap<T> {
     pub classes: MaybeCaseInsensitiveHashMap<Atom, T>,
     pub ids: MaybeCaseInsensitiveHashMap<Atom, T>,
     pub local_names: PrecomputedHashMap<LocalName, T>,
+    /// SCRATCH #6888: by attribute name.
+    pub attributes: PrecomputedHashMap<LocalName, T>,
 }
 
 impl<T> Default for SimpleBucketsMap<T> {
@@ -23,6 +25,7 @@ impl<T> Default for SimpleBucketsMap<T> {
             classes: Default::default(),
             ids: Default::default(),
             local_names: Default::default(),
+            attributes: Default::default(),
         }
     }
 }
@@ -34,6 +37,7 @@ impl<T> SimpleBucketsMap<T> {
         self.classes.clear();
         self.ids.clear();
         self.local_names.clear();
+        self.attributes.clear();
     }
 
     /// Shrink the capacity of the map if needed.
@@ -42,11 +46,12 @@ impl<T> SimpleBucketsMap<T> {
         self.classes.shrink_if_needed();
         self.ids.shrink_if_needed();
         self.local_names.shrink_if_needed();
+        self.attributes.shrink_if_needed();
     }
 
     /// Returns whether there's nothing in the map.
     #[inline(always)]
     pub fn is_empty(&self) -> bool {
-        self.classes.is_empty() && self.ids.is_empty() && self.local_names.is_empty()
+        self.classes.is_empty() && self.ids.is_empty() && self.local_names.is_empty() && self.attributes.is_empty()
     }
 }

@@ -62,6 +62,11 @@ enum Invalidation {
         name: SelectorLocalName,
         lower_name: SelectorLocalName,
     },
+    /// SCRATCH #6888: an element with a given attribute.
+    Attribute {
+        name: SelectorLocalName,
+        lower_name: SelectorLocalName,
+    },
 }
 
 impl Invalidation {
@@ -71,6 +76,73 @@ impl Invalidation {
 
     fn is_id_or_class(&self) -> bool {
         matches!(*self, Invalidation::ID(..) | Invalidation::Class(..))
+    }
+}
+
+/// SCRATCH #6888 step 0: the switches (`VIPER_M6888`: `skip`, `key`, `both`), the attribute names
+/// present, and what made a set name the whole document.
+#[allow(missing_docs)]
+pub mod probe6888 {
+    use super::*;
+    use std::cell::{Cell, RefCell};
+    use std::sync::OnceLock;
+    thread_local! {
+        static PRESENT: RefCell<Option<PrecomputedHashSet<SelectorLocalName>>> = const { RefCell::new(None) };
+        static DECIDED: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+        static LOG: Cell<bool> = const { Cell::new(false) };
+    }
+    pub fn mode() -> u8 {
+        static MODE: OnceLock<u8> = OnceLock::new();
+        *MODE.get_or_init(|| match std::env::var("VIPER_M6888").as_deref() {
+            Ok("skip") => 1,
+            Ok("key") => 2,
+            Ok("both") => 3,
+            _ => 0,
+        })
+    }
+    pub fn set_log(on: bool) {
+        LOG.set(on);
+    }
+    pub fn set_present(names: Option<PrecomputedHashSet<SelectorLocalName>>) {
+        PRESENT.with_borrow_mut(|p| *p = names);
+    }
+    pub(super) fn decided(what: impl FnOnce() -> String) {
+        if LOG.get() {
+            DECIDED.with_borrow_mut(|d| if d.len() < 40 { d.push(what()) });
+        }
+    }
+    pub fn take_decided() -> Vec<String> {
+        DECIDED.with_borrow_mut(std::mem::take)
+    }
+    /// The attribute `component` needs, as written and in lower case.
+    pub(super) fn attribute(component: &Component<SelectorImpl>) -> Option<(&SelectorLocalName, &SelectorLocalName)> {
+        match component {
+            Component::AttributeInNoNamespaceExists { local_name, local_name_lower } => Some((local_name, local_name_lower)),
+            Component::AttributeInNoNamespace { local_name, .. } => Some((local_name, local_name)),
+            Component::AttributeOther(other) => Some((&other.local_name, &other.local_name_lower)),
+            _ => None,
+        }
+    }
+    /// Whether `selector` needs an attribute no element has; false while the names aren't known.
+    pub fn absent(selector: &Selector<SelectorImpl>) -> bool {
+        PRESENT.with_borrow(|present| {
+            present.as_ref().is_some_and(|present| {
+                selector.iter_raw_match_order().filter_map(attribute).any(|(name, lower)| !present.contains(name) && !present.contains(lower))
+            })
+        })
+    }
+    /// How today's keys file `selector`, and how they would with attribute keys: `pair`, `scope`, `element` or `all`.
+    pub fn class(selector: &Selector<SelectorImpl>) -> (&'static str, &'static str) {
+        let of = |attributes| {
+            let (subtree, element, paired) = StylesheetInvalidationSet::keys(selector, attributes);
+            match (subtree, element) {
+                (Some(_), Some(_)) if paired => "pair",
+                (Some(_), _) => "scope",
+                (None, Some(_)) => "element",
+                (None, None) => "all",
+            }
+        };
+        (of(false), of(true))
     }
 }
 
@@ -129,8 +201,11 @@ impl StylesheetInvalidationSet {
     }
 
     /// Mark the DOM tree styles' as fully invalid.
+    #[track_caller]
     pub fn invalidate_fully(&mut self) {
         debug!("StylesheetInvalidationSet::invalidate_fully");
+        let at = std::panic::Location::caller();
+        probe6888::decided(|| format!("line {}", at.line()));
         self.buckets.clear();
         self.pairs.clear(); // VIPER-PATCH(sheet-ancestor-subject)
         self.style_fully_invalid = true;
@@ -191,6 +266,14 @@ impl StylesheetInvalidationSet {
         debug!(" > style_fully_invalid: {}", self.style_fully_invalid);
     }
 
+    /// SCRATCH #6888: what the set names.
+    pub fn probe_summary(&self) -> String {
+        let b = |m: (usize, usize, usize, usize)| format!("{}/{}/{}/{}", m.0, m.1, m.2, m.3);
+        format!("all={} buckets={} pairs={}", self.style_fully_invalid,
+            b((self.buckets.ids.len(), self.buckets.classes.len(), self.buckets.local_names.len(), self.buckets.attributes.len())),
+            b((self.pairs.ids.len(), self.pairs.classes.len(), self.pairs.local_names.len(), self.pairs.attributes.len())))
+    }
+
     /// Returns whether there's no invalidation to process.
     pub fn is_empty(&self) -> bool {
         !self.style_fully_invalid
@@ -245,6 +328,13 @@ impl StylesheetInvalidationSet {
                 if kind.is_scope() {
                     return kind;
                 }
+            }
+        }
+
+        if !self.buckets.attributes.is_empty() {
+            element.each_attr_name(|n| kind.add(self.buckets.attributes.get(n)));
+            if let Some(snapshot) = snapshot {
+                snapshot.each_attr_changed(|n| kind.add(self.buckets.attributes.get(n)));
             }
         }
 
@@ -314,6 +404,12 @@ impl StylesheetInvalidationSet {
             add(pairs.ids.get(id, quirks_mode));
         }
         add(pairs.local_names.get(element.local_name()));
+        if !pairs.attributes.is_empty() {
+            element.each_attr_name(|n| add(pairs.attributes.get(n)));
+            if let Some(snapshot) = snapshot {
+                snapshot.each_attr_changed(|n| add(pairs.attributes.get(n)));
+            }
+        }
         found
     }
 
@@ -331,6 +427,12 @@ impl StylesheetInvalidationSet {
         hit |= element
             .id()
             .is_some_and(|id| on(active.ids.get(id, quirks_mode)));
+        if !active.attributes.is_empty() {
+            element.each_attr_name(|n| hit |= on(active.attributes.get(n)));
+            if let Some(snapshot) = snapshot {
+                snapshot.each_attr_changed(|n| hit |= on(active.attributes.get(n)));
+            }
+        }
         if let Some(snapshot) = snapshot.filter(|s| s.has_attrs()) {
             snapshot.each_class(|c| hit |= on(active.classes.get(c, quirks_mode)));
             hit |= snapshot
@@ -371,6 +473,12 @@ impl StylesheetInvalidationSet {
                 step(active.local_names.entry(name.clone()).or_insert(0));
                 if name != lower_name {
                     step(active.local_names.entry(lower_name.clone()).or_insert(0));
+                }
+            },
+            Invalidation::Attribute { name, lower_name } => {
+                step(active.attributes.entry(name.clone()).or_insert(0));
+                if name != lower_name {
+                    step(active.attributes.entry(lower_name.clone()).or_insert(0));
                 }
             },
         }
@@ -486,7 +594,14 @@ impl StylesheetInvalidationSet {
     fn scan_component(
         component: &Component<SelectorImpl>,
         invalidation: &mut Option<Invalidation>,
+        attributes: bool,
     ) {
+        if attributes && invalidation.is_none() {
+            if let Some((name, lower_name)) = probe6888::attribute(component) {
+                *invalidation = Some(Invalidation::Attribute { name: name.clone(), lower_name: lower_name.clone() });
+                return;
+            }
+        }
         match *component {
             Component::LocalName(LocalName {
                 ref name,
@@ -515,6 +630,45 @@ impl StylesheetInvalidationSet {
         }
     }
 
+    /// SCRATCH #6888: the subtree key and the element key of `selector`, and whether they pair.
+    fn keys(selector: &Selector<SelectorImpl>, attributes: bool) -> (Option<Invalidation>, Option<Invalidation>, bool) {
+        let mut element_invalidation: Option<Invalidation> = None;
+        let mut subtree_invalidation: Option<Invalidation> = None;
+
+        let mut scan_for_element_invalidation = true;
+        let mut scan_for_subtree_invalidation = false;
+        let mut paired = true; // VIPER-PATCH(sheet-ancestor-subject)
+
+        let mut iter = selector.iter();
+
+        loop {
+            for component in &mut iter {
+                if scan_for_element_invalidation {
+                    Self::scan_component(component, &mut element_invalidation, attributes);
+                } else if scan_for_subtree_invalidation {
+                    Self::scan_component(component, &mut subtree_invalidation, attributes);
+                }
+            }
+            match iter.next_sequence() {
+                None => break,
+                Some(combinator) => {
+                    // VIPER-PATCH(sheet-ancestor-subject): only descendant,
+                    // child and sibling combinators may pair the keys.
+                    paired &= matches!(
+                        combinator,
+                        Combinator::Descendant
+                            | Combinator::Child
+                            | Combinator::NextSibling
+                            | Combinator::LaterSibling
+                    );
+                    scan_for_subtree_invalidation = combinator.is_ancestor();
+                },
+            }
+            scan_for_element_invalidation = false;
+        }
+        (subtree_invalidation, element_invalidation, paired)
+    }
+
     /// Collect invalidations for a given selector.
     ///
     /// We look at the outermost local name, class, or ID selector to the left
@@ -539,40 +693,10 @@ impl StylesheetInvalidationSet {
             selector
         );
 
-        let mut element_invalidation: Option<Invalidation> = None;
-        let mut subtree_invalidation: Option<Invalidation> = None;
-
-        let mut scan_for_element_invalidation = true;
-        let mut scan_for_subtree_invalidation = false;
-        let mut paired = true; // VIPER-PATCH(sheet-ancestor-subject)
-
-        let mut iter = selector.iter();
-
-        loop {
-            for component in &mut iter {
-                if scan_for_element_invalidation {
-                    Self::scan_component(component, &mut element_invalidation);
-                } else if scan_for_subtree_invalidation {
-                    Self::scan_component(component, &mut subtree_invalidation);
-                }
-            }
-            match iter.next_sequence() {
-                None => break,
-                Some(combinator) => {
-                    // VIPER-PATCH(sheet-ancestor-subject): only descendant,
-                    // child and sibling combinators may pair the keys.
-                    paired &= matches!(
-                        combinator,
-                        Combinator::Descendant
-                            | Combinator::Child
-                            | Combinator::NextSibling
-                            | Combinator::LaterSibling
-                    );
-                    scan_for_subtree_invalidation = combinator.is_ancestor();
-                },
-            }
-            scan_for_element_invalidation = false;
+        if probe6888::mode() & 1 != 0 && probe6888::absent(selector) {
+            return;
         }
+        let (subtree_invalidation, element_invalidation, paired) = Self::keys(selector, probe6888::mode() & 2 != 0);
 
         // VIPER-PATCH(sheet-ancestor-subject): a subject key with an ancestor
         // key restyles the elements carrying it below one carrying the
@@ -604,6 +728,7 @@ impl StylesheetInvalidationSet {
         // The selector was of a form that we can't handle. Any element could
         // match it, so let's just bail out.
         debug!(" > Can't handle selector or OOMd, marking fully invalid");
+        probe6888::decided(|| format!("{selector:?}"));
         self.invalidate_fully()
     }
 
@@ -642,6 +767,15 @@ impl StylesheetInvalidationSet {
                 }
                 self.pairs.local_names.entry(name.clone()).or_default()
             },
+            Invalidation::Attribute { name, lower_name } => {
+                if name != lower_name {
+                    let keys = self.pairs.attributes.entry(lower_name.clone()).or_default();
+                    if !keys.contains(&subject) {
+                        keys.push(subject.clone());
+                    }
+                }
+                self.pairs.attributes.entry(name.clone()).or_default()
+            },
         };
         if !keys.contains(&subject) {
             keys.push(subject);
@@ -669,6 +803,12 @@ impl StylesheetInvalidationSet {
                     Err(..) => return false,
                 };
                 *entry.or_insert(InvalidationKind::None) |= kind;
+            },
+            Invalidation::Attribute { name, lower_name } => {
+                if name != lower_name {
+                    *self.buckets.attributes.entry(lower_name).or_insert(InvalidationKind::None) |= kind;
+                }
+                *self.buckets.attributes.entry(name).or_insert(InvalidationKind::None) |= kind;
             },
             Invalidation::LocalName { name, lower_name } => {
                 let insert_lower = name != lower_name;
