@@ -229,6 +229,7 @@ apart from the packaging files.
 | `overflow-clip-margin-negative` | `stylo`: `values/specified/box.rs`, `values/computed/box.rs`, `properties/declaration_block.rs` (its test) | Standard: the CSSWG resolved on 2025-01-30 (w3c/csswg-drafts#11355) to "allow negative lengths in overflow-clip-margin, with the obvious effect", tested by WPT's `css/css-overflow/parsing/overflow-clip-margin.html` (`-10px`, `content-box -10px`, `calc(-50px)`) and the reftests `overflow-clip-margin-016`/`017`; upstream kept the older `<visual-box> \|\| <length [0,∞]>`, so a negative declaration was dropped and the cascaded value stayed (Viper #6119 measured 120 by 120 where Chrome 158 gives 100 by 100). The specified and computed offset is a `<length>` of either sign; the visual box, the serialization and the animation are upstream's | `stylo` `overflow_clip_margin_negative_tests`; Viper's `viper-style` `cascade` `fork_patches::overflow_clip_margin_negative::a_negative_overflow_clip_margin_computes` | Viper's own; no upstream report | Viper STYLE-OVERFLOW-CLIP-MARGIN-NEGATIVE-1 | 16 / 31 |
 | `keyframe-extrapolation` | `stylo`: `servo/animation.rs` (with its tests) | Standard: Web Animations 1 section 5.3.4 samples a keyframe effect at its transformed progress, which an easing such as `cubic-bezier(0, 1.83, 1, 1.83)` takes outside `[0, 1]`: before 0 the first keyframe interval and past 1 the last one extrapolate. Viper applies an effect's easing (`Element.animate()`) itself and wrote the result as the paused progress, which the sampler clamps to the end keyframe past 1 and fills (or drops) below 0, so `contain-intrinsic-size` from `20px 40px` to `30px 50px` at 1.5 read `30px 50px`, not `35px 55px` (WPT `css/css-sizing/contain-intrinsic-size/animation/contain-intrinsic-size-interpolation.html`, `css/css-viewport/animations/zoom-interpolation.html`; Viper #6347). CSS Animations already extrapolate, through a keyframe's timing function. `Animation::extrapolated_progress`, which the embedder sets on a paused animation that has a value, takes the sampler to that interval, each property's own, interpolated past its end with its start keyframe's easing; every type's `Animate` decides its value, as for CSS Animations | `stylo` `servo::animation::keyframe_extrapolation_tests`; Viper's `viper-style` `animation::script::tests::an_overshooting_easing_extrapolates_the_keyframes` | Not offered: upstream's AI usage policy forbids LLM-written code and prose; Viper's own, no upstream report | Viper WEB-ANIMATIONS-KEYFRAME-EXTRAPOLATION-1 | 63 / 85 |
 | `thread-cache-release` | `stylo`: `thread_cache.rs` (new, with its tests), `bloom.rs`, `sharing/mod.rs`, `lib.rs` | Memory: upstream leaks its bloom filter and style-sharing cache (`Box::leak` behind a thread-local `&'static`), 34.2 KiB a thread, once per thread that styles, because a thread pool's workers may not run thread-local destructors. An embedder that styles on many threads holds them all while idle (Viper #6300: 15 to 17 threads on the heavy pages, 0.4 to 0.6 MiB), and the caches of every thread that exits stay leaked (17 retired frame threads on one page, 582 KiB; about 28 KiB per navigation). Each thread's two caches sit in slots its thread-local holds and a process registry holds weakly: a take moves the cache out (making it when the slot is empty) and its guard puts it back, the thread's exit frees them, and `thread_cache::release_idle` frees from any thread every cache no traversal holds. A second take on one thread makes its own cache instead of panicking. Replaces `thread-cache-miri-root` (section "Retired patches"): nothing is leaked, so Miri's leak check needs no exemption | `stylo` `thread_cache::tests`; Viper's `viper-style` `cascade` `fork_patches::thread_cache_release` and the gate step `miri` | Viper's own; no upstream report | Viper STYLE-THREAD-CACHES-IDLE-1 | 160 / 67 |
+| `has-compound-state-reset` | `stylo`: `invalidation/element/invalidation_map.rs` (with its tests) | Correctness: a `:has()` argument's compounds are filed right to left for invalidation, and the collector kept what it had noted of one compound for the next: once a compound was filed under an id, a class, an attribute or a tree-structural state, a compound to its left with a type alone, or none, was never filed. Under `div:has(section ~ .c)` a `section` inserted before a `.c` restyled nothing. Each compound now starts unfiled | `stylo` `invalidation::element::invalidation_map::has_compound_state_reset_tests`; Viper's `viper-style` `cascade` `fork_patches::has_compound_state` | Upstream's own fix, `a971ee94` (2026-11-09, after `v0.22.0`): retired by the next base that holds it | Viper STYLE-HAS-TYPE-COMPOUND-DEPS-1 | 6 / 59 |
 "Lines" counts added lines in the patched file, comments included, above
 and inside the test module. The `miri` proof is Viper's gate step `miri`, which runs
 `viper-style`'s API tests (selectors over Viper's DOM, through these thin
@@ -4291,6 +4292,34 @@ Problem, change, every spot, the Miri commands and the before/after results:
 - **Commands.** `cargo test -p stylo --features servo --lib thread_cache`.
 - **Upstream.** Not offered: upstream's AI usage policy forbids
   LLM-written code and prose. Viper's own; no upstream report.
+
+## Patch `has-compound-state-reset`
+
+- **Problem.** `RelativeSelectorDependencyCollector::visit_whole_selector`
+  visits a `:has()` argument's compounds right to left and files each under
+  an id, a class, an attribute name or a state it requires, or, when it has
+  none (`added_entry` is unset), under its type or `*`. It reset
+  `compound_state` for each compound but not `compound_state_attributes`,
+  made once per relative selector. So once a compound was filed,
+  `added_entry` stayed set and a compound to its left with a type alone, or
+  none, was filed nowhere; the tree-structural states noted for a compound
+  were also filed again for those to its left. An inserted or removed element
+  that only such a compound matches (`section` in `div:has(section ~ .c)` or
+  `div:has(+ section .c)`) then restyled no anchor.
+- **Change.** `compound_state_attributes` is reset with `compound_state`, as
+  `SelectorDependencyCollector` does for its own.
+- **Spots.** `style/invalidation/element/invalidation_map.rs`
+  (`visit_whole_selector`).
+- **Fork tests.** `has_compound_state_reset_tests`: the entries filed for a
+  type or `*` left of a class, two types left of a class, a class or a type
+  left of `:first-child`, and compounds that have their own key.
+- **Viper proof.** `viper-style`'s `cascade`
+  `fork_patches::has_compound_state`, and the three shapes in
+  `cascade_properties`.
+- **Commands.** `cargo test -p stylo --features servo --lib`.
+- **Upstream.** Upstream made the same change in `a971ee94` (2026-11-09),
+  after `v0.22.0`; nothing to offer. The next base that holds it retires this
+  patch.
 
 ## Retired patches
 
