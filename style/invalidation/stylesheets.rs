@@ -62,6 +62,12 @@ enum Invalidation {
         name: SelectorLocalName,
         lower_name: SelectorLocalName,
     },
+    /// VIPER-PATCH(sheet-attribute-keys): an element with a given attribute,
+    /// the key of a compound with no id, class or local name.
+    Attribute {
+        name: SelectorLocalName,
+        lower_name: SelectorLocalName,
+    },
 }
 
 impl Invalidation {
@@ -71,6 +77,11 @@ impl Invalidation {
 
     fn is_id_or_class(&self) -> bool {
         matches!(*self, Invalidation::ID(..) | Invalidation::Class(..))
+    }
+
+    /// VIPER-PATCH(sheet-attribute-keys)
+    fn is_attribute(&self) -> bool {
+        matches!(*self, Invalidation::Attribute { .. })
     }
 }
 
@@ -252,7 +263,28 @@ impl StylesheetInvalidationSet {
             kind.add(self.buckets.local_names.get(element.local_name()));
         }
 
+        // VIPER-PATCH(sheet-attribute-keys)
+        if !self.buckets.attributes.is_empty() {
+            Self::each_attribute(element, snapshot, |name| {
+                kind.add(self.buckets.attributes.get(name));
+            });
+        }
+
         kind
+    }
+
+    /// VIPER-PATCH(sheet-attribute-keys): calls `callback` with the name of
+    /// each attribute `element` carries now, and of each one that changed
+    /// since its `snapshot`, so of every one it carried then.
+    fn each_attribute<E: TElement>(
+        element: E,
+        snapshot: Option<&Snapshot>,
+        mut callback: impl FnMut(&SelectorLocalName),
+    ) {
+        element.each_attr_name(&mut callback);
+        if let Some(snapshot) = snapshot {
+            snapshot.each_attr_changed(&mut callback);
+        }
     }
 
     /// Processes the style invalidation set, invalidating elements as needed.
@@ -314,6 +346,10 @@ impl StylesheetInvalidationSet {
             add(pairs.ids.get(id, quirks_mode));
         }
         add(pairs.local_names.get(element.local_name()));
+        // VIPER-PATCH(sheet-attribute-keys)
+        if !pairs.attributes.is_empty() {
+            Self::each_attribute(element, snapshot, |n| add(pairs.attributes.get(n)));
+        }
         found
     }
 
@@ -336,6 +372,10 @@ impl StylesheetInvalidationSet {
             hit |= snapshot
                 .id_attr()
                 .is_some_and(|id| on(active.ids.get(id, quirks_mode)));
+        }
+        // VIPER-PATCH(sheet-attribute-keys)
+        if !hit && !active.attributes.is_empty() {
+            Self::each_attribute(element, snapshot, |n| hit |= on(active.attributes.get(n)));
         }
         hit
     }
@@ -364,13 +404,20 @@ impl StylesheetInvalidationSet {
                 Ok(entry) => step(entry.or_insert(0)),
                 Err(..) => return false,
             },
-            Invalidation::LocalName { name, lower_name } => {
-                if active.local_names.try_reserve(2).is_err() {
+            // VIPER-PATCH(sheet-attribute-keys): attributes as local names.
+            Invalidation::LocalName { name, lower_name }
+            | Invalidation::Attribute { name, lower_name } => {
+                let names = if key.is_attribute() {
+                    &mut active.attributes
+                } else {
+                    &mut active.local_names
+                };
+                if names.try_reserve(2).is_err() {
                     return false;
                 }
-                step(active.local_names.entry(name.clone()).or_insert(0));
+                step(names.entry(name.clone()).or_insert(0));
                 if name != lower_name {
-                    step(active.local_names.entry(lower_name.clone()).or_insert(0));
+                    step(names.entry(lower_name.clone()).or_insert(0));
                 }
             },
         }
@@ -492,7 +539,9 @@ impl StylesheetInvalidationSet {
                 ref name,
                 ref lower_name,
             }) => {
-                if invalidation.is_none() {
+                // VIPER-PATCH(sheet-attribute-keys): a local name goes before
+                // an attribute, so a selector upstream keys keeps its key.
+                if invalidation.as_ref().is_none_or(|s| s.is_attribute()) {
                     *invalidation = Some(Invalidation::LocalName {
                         name: name.clone(),
                         lower_name: lower_name.clone(),
@@ -509,9 +558,37 @@ impl StylesheetInvalidationSet {
                     *invalidation = Some(Invalidation::ID(id.clone()));
                 }
             },
+            // VIPER-PATCH(sheet-attribute-keys): upstream ignored attributes,
+            // so a selector with nothing else made the whole document invalid.
+            Component::AttributeInNoNamespaceExists {
+                ref local_name,
+                ref local_name_lower,
+            } => Self::scan_attribute(local_name, local_name_lower, invalidation),
+            // Only built for a name in lower case.
+            Component::AttributeInNoNamespace { ref local_name, .. } => {
+                Self::scan_attribute(local_name, local_name, invalidation)
+            },
+            Component::AttributeOther(ref other) => {
+                Self::scan_attribute(&other.local_name, &other.local_name_lower, invalidation)
+            },
             _ => {
                 // Ignore everything else, at least for now.
             },
+        }
+    }
+
+    /// VIPER-PATCH(sheet-attribute-keys): the attribute `name` as the key,
+    /// when nothing else is yet.
+    fn scan_attribute(
+        name: &SelectorLocalName,
+        lower_name: &SelectorLocalName,
+        invalidation: &mut Option<Invalidation>,
+    ) {
+        if invalidation.is_none() {
+            *invalidation = Some(Invalidation::Attribute {
+                name: name.clone(),
+                lower_name: lower_name.clone(),
+            });
         }
     }
 
@@ -626,21 +703,24 @@ impl StylesheetInvalidationSet {
                 Ok(entry) => entry.or_default(),
                 Err(..) => return false,
             },
-            Invalidation::LocalName { name, lower_name } => {
-                if self.pairs.local_names.try_reserve(2).is_err() {
+            // VIPER-PATCH(sheet-attribute-keys): attributes as local names.
+            Invalidation::LocalName { name, lower_name }
+            | Invalidation::Attribute { name, lower_name } => {
+                let names = if ancestor.is_attribute() {
+                    &mut self.pairs.attributes
+                } else {
+                    &mut self.pairs.local_names
+                };
+                if names.try_reserve(2).is_err() {
                     return false;
                 }
                 if name != lower_name {
-                    let keys = self
-                        .pairs
-                        .local_names
-                        .entry(lower_name.clone())
-                        .or_default();
+                    let keys = names.entry(lower_name.clone()).or_default();
                     if !keys.contains(&subject) {
                         keys.push(subject.clone());
                     }
                 }
-                self.pairs.local_names.entry(name.clone()).or_default()
+                names.entry(name.clone()).or_default()
             },
         };
         if !keys.contains(&subject) {
@@ -669,6 +749,17 @@ impl StylesheetInvalidationSet {
                     Err(..) => return false,
                 };
                 *entry.or_insert(InvalidationKind::None) |= kind;
+            },
+            // VIPER-PATCH(sheet-attribute-keys)
+            Invalidation::Attribute { name, lower_name } => {
+                let attributes = &mut self.buckets.attributes;
+                if attributes.try_reserve(2).is_err() {
+                    return false;
+                }
+                *attributes
+                    .entry(lower_name)
+                    .or_insert(InvalidationKind::None) |= kind;
+                *attributes.entry(name).or_insert(InvalidationKind::None) |= kind;
             },
             Invalidation::LocalName { name, lower_name } => {
                 let insert_lower = name != lower_name;
@@ -931,4 +1022,76 @@ where
         invalidated_descendants(element);
     }
     self_invalid || any_children_invalid
+}
+
+// VIPER-PATCH(sheet-attribute-keys): an attribute is a selector's key only
+// where upstream finds none.
+#[cfg(test)]
+mod sheet_attribute_keys_tests {
+    use super::*;
+    use crate::selector_parser::SelectorParser;
+    use crate::stylesheets::UrlExtraData;
+
+    fn collected(selector: &str) -> StylesheetInvalidationSet {
+        let url = UrlExtraData::from(::url::Url::parse("about:blank").unwrap());
+        let list = SelectorParser::parse_author_origin_no_namespace(selector, &url).unwrap();
+        let mut set = StylesheetInvalidationSet::new();
+        set.collect_invalidations(&list.slice()[0], QuirksMode::NoQuirks);
+        set
+    }
+
+    fn attribute(name: &str, lower_name: &str) -> Invalidation {
+        Invalidation::Attribute {
+            name: SelectorLocalName::from(name),
+            lower_name: SelectorLocalName::from(lower_name),
+        }
+    }
+
+    #[test]
+    fn an_attribute_is_the_key_of_a_compound_with_no_other() {
+        for selector in ["[data-x]", "[data-x=a]", "[data-x=a i]:hover", "*|*[*|data-x]"] {
+            let set = collected(selector);
+            assert!(!set.style_fully_invalid, "{selector}");
+            let kind = set.buckets.attributes.get(&SelectorLocalName::from("data-x"));
+            assert_eq!(kind, Some(&InvalidationKind::Element), "{selector}");
+        }
+        let set = collected("[viewBox]");
+        for name in ["viewBox", "viewbox"] {
+            let kind = set.buckets.attributes.get(&SelectorLocalName::from(name));
+            assert_eq!(kind, Some(&InvalidationKind::Element), "{name}");
+        }
+        let set = collected("[data-x] > *");
+        let kind = set.buckets.attributes.get(&SelectorLocalName::from("data-x"));
+        assert_eq!(kind, Some(&InvalidationKind::Scope));
+    }
+
+    #[test]
+    fn attributes_pair_as_subject_and_as_ancestor() {
+        let set = collected("[viewBox] [data-x]");
+        assert!(!set.style_fully_invalid && set.buckets.is_empty());
+        for name in ["viewBox", "viewbox"] {
+            let subjects = set.pairs.attributes.get(&SelectorLocalName::from(name));
+            assert_eq!(subjects, Some(&vec![attribute("data-x", "data-x")]), "{name}");
+        }
+        let set = collected(".a [data-x]");
+        let subjects = set.pairs.classes.get(&Atom::from("a"), QuirksMode::NoQuirks);
+        assert_eq!(subjects, Some(&vec![attribute("data-x", "data-x")]));
+    }
+
+    #[test]
+    fn an_id_class_or_local_name_stays_the_key() {
+        for selector in ["p[data-x]", "[data-x].a", "#i[data-x]", "p [data-x] .a", "[data-x] p .a"] {
+            let set = collected(selector);
+            assert!(!set.style_fully_invalid, "{selector}");
+            assert!(set.buckets.attributes.is_empty(), "{selector}");
+            assert!(set.pairs.attributes.is_empty(), "{selector}");
+        }
+    }
+
+    #[test]
+    fn a_selector_with_no_key_still_names_every_element() {
+        for selector in ["*", ":root", ":not([data-x])", "[data-x] + *"] {
+            assert!(collected(selector).style_fully_invalid, "{selector}");
+        }
+    }
 }

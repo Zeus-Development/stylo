@@ -229,6 +229,7 @@ apart from the packaging files.
 | `overflow-clip-margin-negative` | `stylo`: `values/specified/box.rs`, `values/computed/box.rs`, `properties/declaration_block.rs` (its test) | Standard: the CSSWG resolved on 2025-01-30 (w3c/csswg-drafts#11355) to "allow negative lengths in overflow-clip-margin, with the obvious effect", tested by WPT's `css/css-overflow/parsing/overflow-clip-margin.html` (`-10px`, `content-box -10px`, `calc(-50px)`) and the reftests `overflow-clip-margin-016`/`017`; upstream kept the older `<visual-box> \|\| <length [0,∞]>`, so a negative declaration was dropped and the cascaded value stayed (Viper #6119 measured 120 by 120 where Chrome 158 gives 100 by 100). The specified and computed offset is a `<length>` of either sign; the visual box, the serialization and the animation are upstream's | `stylo` `overflow_clip_margin_negative_tests`; Viper's `viper-style` `cascade` `fork_patches::overflow_clip_margin_negative::a_negative_overflow_clip_margin_computes` | Viper's own; no upstream report | Viper STYLE-OVERFLOW-CLIP-MARGIN-NEGATIVE-1 | 16 / 31 |
 | `keyframe-extrapolation` | `stylo`: `servo/animation.rs` (with its tests) | Standard: Web Animations 1 section 5.3.4 samples a keyframe effect at its transformed progress, which an easing such as `cubic-bezier(0, 1.83, 1, 1.83)` takes outside `[0, 1]`: before 0 the first keyframe interval and past 1 the last one extrapolate. Viper applies an effect's easing (`Element.animate()`) itself and wrote the result as the paused progress, which the sampler clamps to the end keyframe past 1 and fills (or drops) below 0, so `contain-intrinsic-size` from `20px 40px` to `30px 50px` at 1.5 read `30px 50px`, not `35px 55px` (WPT `css/css-sizing/contain-intrinsic-size/animation/contain-intrinsic-size-interpolation.html`, `css/css-viewport/animations/zoom-interpolation.html`; Viper #6347). CSS Animations already extrapolate, through a keyframe's timing function. `Animation::extrapolated_progress`, which the embedder sets on a paused animation that has a value, takes the sampler to that interval, each property's own, interpolated past its end with its start keyframe's easing; every type's `Animate` decides its value, as for CSS Animations | `stylo` `servo::animation::keyframe_extrapolation_tests`; Viper's `viper-style` `animation::script::tests::an_overshooting_easing_extrapolates_the_keyframes` | Not offered: upstream's AI usage policy forbids LLM-written code and prose; Viper's own, no upstream report | Viper WEB-ANIMATIONS-KEYFRAME-EXTRAPOLATION-1 | 63 / 85 |
 | `thread-cache-release` | `stylo`: `thread_cache.rs` (new, with its tests), `bloom.rs`, `sharing/mod.rs`, `lib.rs` | Memory: upstream leaks its bloom filter and style-sharing cache (`Box::leak` behind a thread-local `&'static`), 34.2 KiB a thread, once per thread that styles, because a thread pool's workers may not run thread-local destructors. An embedder that styles on many threads holds them all while idle (Viper #6300: 15 to 17 threads on the heavy pages, 0.4 to 0.6 MiB), and the caches of every thread that exits stay leaked (17 retired frame threads on one page, 582 KiB; about 28 KiB per navigation). Each thread's two caches sit in slots its thread-local holds and a process registry holds weakly: a take moves the cache out (making it when the slot is empty) and its guard puts it back, the thread's exit frees them, and `thread_cache::release_idle` frees from any thread every cache no traversal holds. A second take on one thread makes its own cache instead of panicking. Replaces `thread-cache-miri-root` (section "Retired patches"): nothing is leaked, so Miri's leak check needs no exemption | `stylo` `thread_cache::tests`; Viper's `viper-style` `cascade` `fork_patches::thread_cache_release` and the gate step `miri` | Viper's own; no upstream report | Viper STYLE-THREAD-CACHES-IDLE-1 | 160 / 67 |
+| `sheet-attribute-keys` | `stylo`: `invalidation/stylesheets.rs` (with its tests), `simple_buckets_map.rs` | Performance: a sheet change's invalidation keyed a selector on an id, a class or a tag only, so one selector of attributes alone, such as `[data-x]`, made the whole document invalid (Viper #6888: on a measured page two late sheets of such selectors, none of which matched an element, each matched all 3,950 elements again, 74.6 ms together; 26.7 ms with the patch). A compound with no other key is now keyed on its first attribute's name, as written and in lower case, on its own and in `sheet-ancestor-subject`'s pairs. The walk looks up each attribute an element carries now or that changed since its snapshot. A selector upstream keys keeps its key | `stylo` `invalidation::stylesheets::sheet_attribute_keys_tests`; Viper's `viper-style` `cascade` `fork_patches::attribute_keys` and `cascade_properties` (attribute selectors in the grammar) | Viper's own; no upstream report | Viper ATTR-SELECTOR-SHEET-MATCH-COST-1 | 114 / 71 |
 "Lines" counts added lines in the patched file, comments included, above
 and inside the test module. The `miri` proof is Viper's gate step `miri`, which runs
 `viper-style`'s API tests (selectors over Viper's DOM, through these thin
@@ -4289,6 +4290,54 @@ Problem, change, every spot, the Miri commands and the before/after results:
   no static-root exemption, and Viper #6300's PSS, restyle-cost and
   heaptrack evidence.
 - **Commands.** `cargo test -p stylo --features servo --lib thread_cache`.
+- **Upstream.** Not offered: upstream's AI usage policy forbids
+  LLM-written code and prose. Viper's own; no upstream report.
+
+## Patch `sheet-attribute-keys`
+
+- **Problem.** `StylesheetInvalidationSet::collect_invalidations` keys each
+  selector of a sheet that enters or leaves on an id, a class or a tag, and
+  ignores attributes. A selector of attributes alone has no key, so the set
+  names the whole document and every element is matched again. Component
+  libraries write whole sheets so. On the page of Viper #6888's step 0, 68 of
+  a toast library's 90 selectors and all 35 of a drawer library's have no
+  key, and no element carries an attribute they need; the two sheets matched
+  3,951 and 3,953 elements again, in 35.5 and 39.1 ms.
+- **Change.** `scan_component` takes an attribute selector's name as the key
+  of a compound in which nothing else is one (`Invalidation::Attribute`, the
+  name as written and in lower case, as the invalidation map files it). It
+  is filed as a local name is: in the buckets, and in the pairs of
+  `sheet-ancestor-subject` as the ancestor's or the subject's key. The walk
+  looks up every attribute name the element carries and every one its
+  snapshot marks changed. On that page the two passes match 87 and 356
+  elements, in 11.8 and 14.9 ms.
+- **Why it is exact.** An element a compound matches carries every attribute
+  the compound names, outside `:not()` and the other selector lists, which
+  are not scanned. An attribute removed in the same batch as the rule is
+  among the snapshot's changed ones, whose names an embedder that folds the
+  case of names must give in lower case too, as `each_attr_name` does.
+- **Never wider than before.** A tag replaces an attribute as the key, as a
+  class or an id does, so a selector upstream keys keeps that key; it only
+  gains a subject or an ancestor to pair with. Every sheet change restyles a
+  subset of the elements it restyled before.
+- **Unchanged.** A compound of no attribute, id, class or tag (`*`, `:root`),
+  keys inside `:is()`, `:where()`, `:not()` and `:host()`, and full
+  invalidations.
+- **Spots.** `style/simple_buckets_map.rs` (the `attributes` map);
+  `style/invalidation/stylesheets.rs` (`Invalidation::Attribute`,
+  `is_attribute`, `invalidation_kind_for`, `each_attribute`,
+  `subjects_below`, `carries_active`, `count`, `scan_component`,
+  `scan_attribute`, `insert_pair`, `insert_invalidation`).
+- **Fork tests.** `invalidation::stylesheets::sheet_attribute_keys_tests`:
+  the key of each kind of attribute selector, attributes in pairs, the keys
+  upstream finds kept, and selectors with no key.
+- **Viper proof.** `cascade fork_patches::attribute_keys`: an attribute as
+  the subject and as the ancestor, present and absent, removed in the same
+  batch as the rule, names in another case, and a sheet that enters and
+  leaves. Each restyle equals a restyle from scratch. `cascade_properties`
+  adds attribute selectors to its grammar.
+- **Commands.** `cargo test -p stylo --features servo --lib
+  sheet_attribute_keys`.
 - **Upstream.** Not offered: upstream's AI usage policy forbids
   LLM-written code and prose. Viper's own; no upstream report.
 

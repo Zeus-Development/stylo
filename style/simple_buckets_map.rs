@@ -12,6 +12,9 @@ pub struct SimpleBucketsMap<T> {
     pub classes: MaybeCaseInsensitiveHashMap<Atom, T>,
     pub ids: MaybeCaseInsensitiveHashMap<Atom, T>,
     pub local_names: PrecomputedHashMap<LocalName, T>,
+    /// VIPER-PATCH(sheet-attribute-keys): by attribute name, as written in
+    /// the selector and in lower case.
+    pub attributes: PrecomputedHashMap<LocalName, T>,
 }
 
 impl<T> Default for SimpleBucketsMap<T> {
@@ -23,6 +26,7 @@ impl<T> Default for SimpleBucketsMap<T> {
             classes: Default::default(),
             ids: Default::default(),
             local_names: Default::default(),
+            attributes: Default::default(), // VIPER-PATCH(sheet-attribute-keys)
         }
     }
 }
@@ -34,6 +38,7 @@ impl<T> SimpleBucketsMap<T> {
         self.classes.clear();
         self.ids.clear();
         self.local_names.clear();
+        self.attributes.clear(); // VIPER-PATCH(sheet-attribute-keys)
     }
 
     /// Shrink the capacity of the map if needed.
@@ -42,11 +47,15 @@ impl<T> SimpleBucketsMap<T> {
         self.classes.shrink_if_needed();
         self.ids.shrink_if_needed();
         self.local_names.shrink_if_needed();
+        self.attributes.shrink_if_needed(); // VIPER-PATCH(sheet-attribute-keys)
     }
 
     /// Returns whether there's nothing in the map.
     #[inline(always)]
     pub fn is_empty(&self) -> bool {
-        self.classes.is_empty() && self.ids.is_empty() && self.local_names.is_empty()
+        self.classes.is_empty()
+            && self.ids.is_empty()
+            && self.local_names.is_empty()
+            && self.attributes.is_empty() // VIPER-PATCH(sheet-attribute-keys)
     }
 }
