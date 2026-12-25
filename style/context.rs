@@ -72,7 +72,7 @@ pub struct StyleSystemOptions {
     /// every custom property change.
     #[cfg(feature = "servo")]
     pub style_query_properties:
-        Option<Arc<crate::stylesheets::container_rule::StyleQueryProperties>>,
+        Option<servo_arc::Arc<crate::stylesheets::container_rule::StyleQueryProperties>>,
 }
 
 #[cfg(feature = "gecko")]
