@@ -879,6 +879,21 @@ trait PrivateMatchMethods: TElement {
         // for all the keyframes. We only want to do this if we think that there's a
         // chance that the animations really changed.
         if needs_animations_update {
+            // VIPER-PATCH(keyframes-display): an element that was not displayed
+            // and that only an animation would display starts none (CSS
+            // Animations 2, "Owning element"); one displayed until now may
+            // start the animation that keeps it displayed.
+            let displayed = |style: &ComputedValues| !style.get_box().clone_display().is_none();
+            let may_start = displayed(underlying_style.as_ref().unwrap_or(new_values))
+                || old_values.as_deref().is_some_and(displayed);
+            // Displayed again, its entries start anew, and no animation that
+            // ended while it was not displayed stands for one.
+            if animation_set.underlying_display_none
+                && may_start
+                && !old_values.as_deref().is_some_and(displayed)
+            {
+                animation_set.cancel_css_animations();
+            }
             let mut resolver = StyleResolverForElement::new(
                 *self,
                 context,
@@ -892,6 +907,7 @@ trait PrivateMatchMethods: TElement {
                 // VIPER-PATCH(animation-underlying-value)
                 underlying_style.as_ref().unwrap_or(new_values),
                 &mut resolver,
+                may_start, // VIPER-PATCH(keyframes-display)
             );
         }
 
