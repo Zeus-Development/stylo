@@ -44,7 +44,6 @@ pub enum PseudoElement {
     // Eager pseudos. Keep these first so that eager_index() works.
     After = 0,
     Before,
-    Selection,
     // If/when :first-letter is added, update is_first_letter accordingly.
 
     // If/when :first-line is added, update is_first_line accordingly.
@@ -63,6 +62,9 @@ pub enum PseudoElement {
     FirstLine,
 
     // Non-eager pseudos.
+    // VIPER-PATCH(lazy-selection): on demand, as the other highlight
+    // pseudo-elements: no box or paint reads its style.
+    Selection,
     Backdrop,
     DetailsContent,
     Marker,
@@ -235,8 +237,8 @@ impl ::selectors::parser::PseudoElement for PseudoElement {
 }
 
 /// The number of eager pseudo-elements. Keep this in sync with cascade_type.
-// VIPER-PATCH(servo-first-line): `FirstLine` is the fifth eager one.
-pub const EAGER_PSEUDO_COUNT: usize = 5;
+// VIPER-PATCH(servo-first-line): `FirstLine` is the last eager one.
+pub const EAGER_PSEUDO_COUNT: usize = 4;
 
 impl PseudoElement {
     /// Gets the canonical index of this eagerly-cascaded pseudo-element.
@@ -255,9 +257,10 @@ impl PseudoElement {
         match *self {
             After => 0,
             Before => 1,
-            Selection => 2,
-            FirstLetter => 3,
-            FirstLine => 4,
+            FirstLetter => 2,
+            FirstLine => 3,
+            // VIPER-PATCH(lazy-selection): after the eager ones.
+            Selection => 4,
             Backdrop => 5,
             DetailsContent => 6,
             Marker => 7,
@@ -312,9 +315,8 @@ impl PseudoElement {
         let result = match i {
             0 => PseudoElement::After,
             1 => PseudoElement::Before,
-            2 => PseudoElement::Selection,
-            3 => PseudoElement::FirstLetter,
-            4 => PseudoElement::FirstLine,
+            2 => PseudoElement::FirstLetter,
+            3 => PseudoElement::FirstLine,
             _ => panic!("not an eager pseudo-element index: {i}"),
         };
         debug_assert!(result.is_eager());
@@ -420,8 +422,9 @@ impl PseudoElement {
         match *self {
             PseudoElement::After
             | PseudoElement::Before
-            | PseudoElement::FirstLetter
-            | PseudoElement::Selection => PseudoElementCascadeType::Eager,
+            | PseudoElement::FirstLetter => PseudoElementCascadeType::Eager,
+            // VIPER-PATCH(lazy-selection): computed only on request.
+            PseudoElement::Selection => PseudoElementCascadeType::Lazy,
             // VIPER-PATCH(servo-first-line): eager, as in Gecko.
             PseudoElement::FirstLine => PseudoElementCascadeType::Eager,
             PseudoElement::Backdrop
@@ -1512,9 +1515,9 @@ mod chrome_dom_api_pseudos_tests {
         let all = [
             After,
             Before,
-            Selection,
             FirstLetter,
             FirstLine,
+            Selection,
             Backdrop,
             DetailsContent,
             Marker,
@@ -1636,7 +1639,7 @@ mod servo_first_line_tests {
         assert_eq!(line.to_css_string(), "::first-line");
         assert!(line.is_first_line() && line.is_eager());
         assert!(!PseudoElement::FirstLetter.is_first_line());
-        assert_eq!(EAGER_PSEUDO_COUNT, 5);
+        assert_eq!(EAGER_PSEUDO_COUNT, 4);
         assert_eq!(PseudoElement::from_eager_index(line.eager_index()), line);
         let mut eager = Vec::new();
         SelectorImpl::each_eagerly_cascaded_pseudo_element(|p| eager.push(p));
@@ -1649,6 +1652,30 @@ mod servo_first_line_tests {
         let applies = |id: LonghandId| id.flags().contains(PropertyFlags::APPLIES_TO_FIRST_LINE);
         assert!(applies(LonghandId::Color) && applies(LonghandId::Visibility));
         assert!(!applies(LonghandId::MarginTop) && !applies(LonghandId::Display));
+    }
+}
+
+// VIPER-PATCH(lazy-selection): its tests.
+#[cfg(test)]
+mod lazy_selection_tests {
+    use super::{PseudoElement, SelectorImpl, EAGER_PSEUDO_COUNT};
+
+    #[test]
+    fn lazy_selection_is_none_of_the_eager_ones() {
+        let selection = PseudoElement::Selection;
+        assert!(selection.is_lazy() && !selection.is_eager());
+        assert_eq!(selection.index(), EAGER_PSEUDO_COUNT);
+        let mut eager = Vec::new();
+        SelectorImpl::each_eagerly_cascaded_pseudo_element(|p| eager.push(p));
+        assert_eq!(
+            eager,
+            [
+                PseudoElement::After,
+                PseudoElement::Before,
+                PseudoElement::FirstLetter,
+                PseudoElement::FirstLine
+            ]
+        );
     }
 }
 
