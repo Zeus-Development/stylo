@@ -8,6 +8,8 @@ use crate::device::Device;
 use crate::error_reporting::{ContextualParseError, ParseErrorReporter};
 use crate::media_queries::MediaList;
 use crate::parser::ParserContext;
+// VIPER-PATCH(lazy-declaration-blocks): deferred declaration parsing.
+use crate::properties::declaration_block::deferred::{DeferredSheet, SourceText};
 use crate::shared_lock::{DeepCloneWithLock, Locked};
 use crate::shared_lock::{SharedRwLock, SharedRwLockReadGuard};
 use crate::stylesheets::loader::StylesheetLoader;
@@ -85,7 +87,7 @@ impl StylesheetContents {
     ) -> Arc<Self> {
         // VIPER-PATCH(stylesheet-parse-options): upstream's behaviour.
         Self::from_str_with_options(
-            css,
+            css.into(),
             url_data,
             origin,
             shared_lock,
@@ -101,7 +103,7 @@ impl StylesheetContents {
     /// VIPER-PATCH(stylesheet-parse-options): `from_str`, parsing with the
     /// embedder's `parse_options` (`from_str` passes the default).
     pub fn from_str_with_options(
-        css: &str,
+        css: SourceText, // VIPER-PATCH(lazy-declaration-blocks)
         url_data: UrlExtraData,
         origin: Origin,
         shared_lock: &SharedRwLock,
@@ -487,7 +489,7 @@ impl SanitizationData {
 
 impl Stylesheet {
     fn parse_rules(
-        css: &str,
+        text: SourceText, // VIPER-PATCH(lazy-declaration-blocks)
         url_data: &UrlExtraData,
         origin: Origin,
         shared_lock: &SharedRwLock,
@@ -500,6 +502,8 @@ impl Stylesheet {
         // VIPER-PATCH(stylesheet-parse-options): the embedder's options.
         parse_options: ParseOptions,
     ) -> (Namespaces, Vec<CssRule>, Option<String>, Option<String>) {
+        // VIPER-PATCH(lazy-declaration-blocks): the text, as upstream's `css`.
+        let css = text.as_str();
         let mut input = Parser::new(css);
 
         let mut context = ParserContext::new(
@@ -516,6 +520,13 @@ impl Stylesheet {
         // VIPER-PATCH(stylesheet-parse-options): the embedder's options.
         context.parse_options = parse_options;
 
+        // VIPER-PATCH(lazy-declaration-blocks): a sanitized parse keeps
+        // upstream's eager one.
+        let deferred = if sanitization_data.is_none() {
+            DeferredSheet::new(text, &context)
+        } else {
+            None
+        };
         let mut rule_parser = TopLevelRuleParser {
             shared_lock,
             loader: stylesheet_loader,
@@ -529,6 +540,7 @@ impl Stylesheet {
             wants_first_declaration_block: false,
             error_reporting_state: Default::default(),
             rules: Vec::new(),
+            deferred, // VIPER-PATCH(lazy-declaration-blocks)
         };
 
         {
@@ -580,7 +592,7 @@ impl Stylesheet {
     ) -> Self {
         // VIPER-PATCH(stylesheet-parse-options): upstream's behaviour.
         Self::from_str_with_options(
-            css,
+            css.into(),
             url_data,
             origin,
             media,
@@ -596,7 +608,7 @@ impl Stylesheet {
     /// VIPER-PATCH(stylesheet-parse-options): `from_str`, parsing with the
     /// embedder's `parse_options` (`from_str` passes the default).
     pub fn from_str_with_options(
-        css: &str,
+        css: SourceText, // VIPER-PATCH(lazy-declaration-blocks)
         url_data: UrlExtraData,
         origin: Origin,
         media: Arc<Locked<MediaList>>,

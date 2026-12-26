@@ -77,6 +77,8 @@ pub use self::origin::{Origin, OriginSet, OriginSetIterator, PerOrigin, PerOrigi
 pub use self::page_rule::{PagePseudoClassFlags, PageRule, PageSelector, PageSelectors};
 // VIPER-PATCH(stylesheet-parse-options): the parse options.
 // VIPER-PATCH(selector-names-hook): the hook's trait.
+// VIPER-PATCH(lazy-declaration-blocks): a sheet's text, shared or not.
+pub use crate::properties::declaration_block::deferred::SourceText;
 pub use self::parse_options::{ParseOptions, SelectorNames};
 // VIPER-PATCH(value-grammar-options): the declaration parser reads it.
 pub(crate) use self::parse_options::ValueRewrite;
@@ -785,6 +787,9 @@ impl CssRule {
             wants_first_declaration_block: false,
             error_reporting_state: Default::default(),
             rules: Default::default(),
+            // VIPER-PATCH(lazy-declaration-blocks): an inserted rule parses
+            // eagerly.
+            deferred: None,
         };
 
         if input

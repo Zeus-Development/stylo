@@ -3995,7 +3995,9 @@ impl CascadeData {
         quirks_mode: QuirksMode,
         mut collected_scope_dependencies: Option<&mut Vec<Dependency>>,
     ) -> Result<(), AllocErr> {
-        self.num_declarations += declarations.read_with(guard).len();
+        // VIPER-PATCH(lazy-declaration-blocks): counted without parsing a
+        // deferred block.
+        self.num_declarations += declarations.read_with(guard).declaration_count_hint();
         for selector in selectors.slice() {
             self.num_selectors += 1;
 
