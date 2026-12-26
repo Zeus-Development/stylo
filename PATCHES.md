@@ -239,6 +239,7 @@ apart from the packaging files.
 | `container-query-dependencies` | `stylo`: `style_resolver.rs`, `data.rs`, `sharing/mod.rs`, `sample_values.rs`, `properties_and_values/value.rs`, `queries/condition.rs`, `stylesheets/container_rule.rs`, `stylist.rs`, `context.rs`, `matching.rs` | Standard: CSS Conditional 5 sections 5 and 6.2. The container conditions that an element's eager pseudo-elements evaluated are kept when no rule matched (a `::before` that only a container query generates left no style to say so, and never appeared); a size container whose pseudo-elements read its size shares no style with a sibling; a `style()` query compares values whichever of them came through `attr()`; an embedder may name the custom properties the document's `style()` queries read, and a change of another one matches no reader again | Viper's `viper-style` `cascade` `style_queries` and `containers`; `viper-layout` `incremental` `containers::a_before_only_a_size_query_generates_has_its_box_at_once` | Not offered: upstream's AI usage policy forbids LLM-written code and prose; Viper's own, no upstream report | Viper CONTAINER-STYLE-QUERY-INVALIDATION-1 | 250 / 0 |
 | `shorthand-early-out` | `stylo`: `properties/declaration_block.rs` (with its tests) | Speed: serializing a declaration block (CSSOM section 6.7.2) asks, for each longhand's shorthands, whether the block declares all of the shorthand's longhands. Upstream first collects every one of them, each checked for its preference, and compares the set. Nearly every longhand maps to `all`, so every serialization of any block walks the hundreds of longhands of `all` once (upstream's own note at `LonghandId::shorthands` names this). The walk now stops at the first longhand the block does not declare. The answer, and so every serialization, is unchanged | `stylo` `properties::declaration_block::shorthand_early_out_tests`; Viper's `viper-style` `cascade` `fork_patches::shorthand_early_out` | Not offered: upstream's AI usage policy forbids LLM-written code and prose; Viper's own, no upstream report | Viper CSSOM-STYLE-WRITE-COST-1 | 22 / 52 |
 | `keyframes-display` | `stylo`: `servo/animation.rs` (with its tests), `matching.rs`, `style_resolver.rs`; `stylo_static_prefs`: `preferences.toml` | Standard: CSS Display 4 ("Animating and Interpolating display") animates `display` discretely, `none` held only at the end it belongs to, and CSS Animations 2 ("Owning element") ends an element's animations only when its `display` is `none` without them. Upstream's servo build dropped `display` from every `@keyframes`, so a keyframed `display: none` never hid anything. `display` now stays in keyframes, and the preference that also decides its interpolation is on; the set records whether the element is `display: none` without animations, for the embedder to end them; an element that is, and was not displayed before the restyle, starts none, and one displayed again starts each anew; a `::before` or `::after` that is `display: none` and animates, or names animations, keeps its style, whose loss would cancel them; and an infinite animation keeps its iterations over an update from style, which each hiding makes | `stylo` `servo::animation::keyframes_display_tests`; Viper's `viper-style` `animation::updates::tests::keyframes_display` | Not offered: upstream's AI usage policy forbids LLM-written code and prose; Viper's own, no upstream report | Viper KEYFRAMES-DISPLAY-1 | 72 / 67 |
+| `selection-sample-values` | `stylo`: `sample_values.rs`, `keep_old_style.rs` | Performance: `animation-sample-values` refused an element with any eager pseudo-element style, and one `::selection` rule in a sheet gives every element of a page one, so each sample cascaded in full again, the `::selection` style too (Viper #7198: 156 of about 115,000 samples in 10 s took the cheap path on a measured page; 27% of its restyle time). An element whose only eager pseudo-element style is `::selection` takes it now and keeps that style, when its old and new primary styles give a child the same inherited values (`children_follow_without_recascade`, shared with the checked mode of `keep-old-style`) and the `::selection` style inherits no reset property explicitly, read no unhinted input and has no visited style. The checked mode compares every eager pseudo-element style with the cascade's | `viper-style cascade::document::sample_tests::a_selection_rule_leaves_the_samples_cheap` | Not offered: upstream's AI usage policy forbids LLM-written code and prose; Viper's own, no upstream report | Viper SELECTION-CHEAP-SAMPLE-1 | 41 / 0 |
 "Lines" counts added lines in the patched file, comments included, above
 and inside the test module. The `miri` proof is Viper's gate step `miri`, which runs
 `viper-style`'s API tests (selectors over Viper's DOM, through these thin
@@ -4599,6 +4600,51 @@ Problem, change, every spot, the Miri commands and the before/after results:
 - **Upstream.** Not offered: upstream's AI usage policy forbids LLM-written
   code and prose. Upstream's main has the same two checks (2026-12-23). No
   upstream report.
+
+## Patch `selection-sample-values`
+
+- **Problem.** `animation-sample-values` builds a sampled element's style
+  from its last one, but refused an element with any eager pseudo-element
+  style, since those cascade from the new primary style. `::selection` is
+  eager, and one `::selection` rule in a sheet matches every element, so on
+  such a page each sample cascaded the element and its `::selection` again
+  in full, about 22 µs instead of 4.4 µs an element (Viper #7190).
+- **Change.** `without_cascade` accepts an element whose only eager
+  pseudo-element style is `::selection`, and gives the new styles the same
+  one, when a cascade from the new primary style would give its values:
+  - its rules are the same, since the hint holds the animation replacements
+    alone and those change the element's own levels only;
+  - what it inherits is equal: `children_follow_without_recascade` on the
+    element's old and new primary styles, the test the checked mode of
+    `keep-old-style` had, now outside it;
+  - it inherits no reset property explicitly (`INHERITS_RESET_STYLE`), so
+    the animated longhands, all reset ones, do not reach it;
+  - it read no font metrics, container size, tree-counting function or
+    `attr()`, and has no visited style.
+
+  The element keeps the container flags its last matching of its
+  pseudo-elements set (`pseudo_flags` is `None`, as a sample matches
+  nothing), so a `::selection` only a container query styles still follows
+  the container. Any other element cascades as before. `::before`, `::after`,
+  `::first-letter` and `::first-line` are never accepted: they generate
+  boxes or animate on their own. A `::selection` runs no animation in a
+  servo build (`process_animations`).
+- **Checked mode.** `checked::check` compares each eager pseudo-element's
+  rule node and values with the cascade's, where it required that there
+  were none.
+- **Spots.** `style/sample_values.rs` (`selection_alone`, `selection_stays`,
+  the checked comparison), `style/keep_old_style.rs`
+  (`children_follow_without_recascade` out of the checked mode).
+- **Fork tests.** None: a restyle needs a `TElement` and a document, which
+  the Viper proofs give.
+- **Viper proof.** `sample_tests::a_selection_rule_leaves_the_samples_cheap`
+  and the cases beside it (a `::selection` that reads `currentcolor`, a
+  custom property and `em`; one that inherits `opacity`; an element with a
+  `::before` too; an animated `color` and `font-size`), each equal to a
+  restyle from scratch, `::selection` included, under the checked mode.
+- **Commands.** `cargo test -p stylo --features servo --lib`.
+- **Upstream.** Not offered: upstream's AI usage policy forbids
+  LLM-written code and prose. Viper's own; no upstream report.
 
 ## Retired patches
 
