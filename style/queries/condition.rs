@@ -10,7 +10,7 @@
 use super::{FeatureFlags, FeatureType, QueryFeatureExpression, QueryStyleRange};
 use crate::computed_value_flags::ComputedValueFlags;
 use crate::context::QuirksMode;
-use crate::custom_properties;
+use crate::custom_properties::{self, SubstitutionFunctionKind};
 use crate::derives::*;
 use crate::dom::AttributeTracker;
 use crate::properties::CSSWideKeyword;
@@ -19,7 +19,7 @@ use crate::properties_and_values::value::{
     AllowComputationallyDependent, ComputedValue as ComputedRegisteredValue,
     SpecifiedValue as SpecifiedRegisteredValue,
 };
-use crate::stylesheets::container_rule::AttrReferenceSet;
+use crate::stylesheets::container_rule::{AttrReferenceSet, StyleQueryProperties};
 use crate::stylesheets::{CssRuleType, CustomMediaEvaluator, Origin, UrlExtraData};
 use crate::stylist::Stylist;
 use crate::values::{computed, AtomString, DashedIdent};
@@ -285,6 +285,20 @@ impl StyleQuery {
                 .for_each(|c| c.collect_attribute_references(references)),
         }
     }
+
+    /// VIPER-PATCH(container-query-dependencies)
+    fn collect_custom_properties(&self, reads: &mut StyleQueryProperties) {
+        match self {
+            Self::Feature(c) => c.collect_custom_properties(reads),
+            Self::GeneralEnclosed(_) => {},
+            Self::InParens(c) | Self::Not(c) => c.collect_custom_properties(reads),
+            Self::Operation(list, _) => {
+                for c in list.iter() {
+                    c.collect_custom_properties(reads)
+                }
+            },
+        }
+    }
 }
 
 impl OperationParser for StyleQuery {
@@ -363,6 +377,15 @@ impl StyleFeature {
         match self {
             Self::Plain(plain) => plain.collect_attribute_references(references),
             Self::Range(range) => range.collect_attribute_references(references),
+        }
+    }
+
+    /// VIPER-PATCH(container-query-dependencies)
+    fn collect_custom_properties(&self, reads: &mut StyleQueryProperties) {
+        match self {
+            Self::Plain(plain) => plain.collect_custom_properties(reads),
+            // A range resolves a property whose value names another one.
+            Self::Range(_) => reads.any = true,
         }
     }
 }
@@ -467,7 +490,7 @@ impl StyleFeaturePlain {
             attr_taint,
         )
         .ok();
-        computed.as_ref() == current_value
+        same_values(computed.as_ref(), current_value) // VIPER-PATCH(container-query-dependencies)
     }
 
     fn matches(
@@ -501,8 +524,9 @@ impl StyleFeaturePlain {
                         current_value,
                     )
                 } else {
-                    custom_properties::compute_variable_value(v, registration, ctx).as_ref()
-                        == current_value
+                    // VIPER-PATCH(container-query-dependencies)
+                    let value = custom_properties::compute_variable_value(v, registration, ctx);
+                    same_values(value.as_ref(), current_value)
                 }
             },
             StyleFeatureValue::Value(None) => current_value.is_some(),
@@ -516,7 +540,7 @@ impl StyleFeaturePlain {
                                 registration,
                                 ctx,
                             );
-                            v.as_ref() == current_value
+                            same_values(v.as_ref(), current_value) // VIPER-PATCH(container-query-dependencies)
                         } else {
                             current_value.is_none()
                         }
@@ -528,8 +552,11 @@ impl StyleFeaturePlain {
                             .expect("queries should provide container info")
                             .inherited_style()
                         {
-                            inherited.custom_properties().get(registration, &self.name)
-                                == current_value
+                            // VIPER-PATCH(container-query-dependencies)
+                            same_values(
+                                inherited.custom_properties().get(registration, &self.name),
+                                current_value,
+                            )
                         } else {
                             false
                         }
@@ -550,6 +577,35 @@ impl StyleFeaturePlain {
         if let StyleFeatureValue::Value(Some(v)) = &self.value {
             v.collect_attribute_references(references)
         }
+    }
+
+    /// VIPER-PATCH(container-query-dependencies): the custom properties of the
+    /// container this feature reads.
+    fn collect_custom_properties(&self, reads: &mut StyleQueryProperties) {
+        reads.names.insert(self.name.clone());
+        if let StyleFeatureValue::Value(Some(v)) = &self.value {
+            for r in v.references.refs.iter() {
+                // What an attribute's value, an env() or a fallback reads in
+                // turn does not show here.
+                if r.substitution_kind == SubstitutionFunctionKind::Var && r.fallback.is_none() {
+                    reads.names.insert(r.name.clone());
+                } else {
+                    reads.any = true;
+                }
+            }
+        }
+    }
+}
+
+/// VIPER-PATCH(container-query-dependencies): whether two computed custom property
+/// values are the same for a `style()` query (CSS Conditional 5 section 6.2
+/// compares values): a value that came through `attr()` equals the same value
+/// written out.
+fn same_values(a: Option<&ComputedRegisteredValue>, b: Option<&ComputedRegisteredValue>) -> bool {
+    match (a, b) {
+        (Some(a), Some(b)) => a.same_value(b),
+        (None, None) => true,
+        _ => false,
     }
 }
 
@@ -934,6 +990,23 @@ impl QueryCondition {
     pub fn collect_attribute_references(&self, references: &mut AttrReferenceSet) {
         if let QueryCondition::Style(c) = self {
             c.collect_attribute_references(references)
+        }
+    }
+
+    /// VIPER-PATCH(container-query-dependencies): the custom properties of a
+    /// container that the `style()` queries of this condition read, at any
+    /// depth, so that an embedder can tell the changes no query reads
+    /// (`StyleSystemOptions::style_query_properties`).
+    pub fn collect_custom_properties(&self, reads: &mut StyleQueryProperties) {
+        match self {
+            Self::Style(c) => c.collect_custom_properties(reads),
+            Self::InParens(c) | Self::Not(c) => c.collect_custom_properties(reads),
+            Self::Operation(list, _) => {
+                for c in list.iter() {
+                    c.collect_custom_properties(reads)
+                }
+            },
+            Self::Feature(_) | Self::Custom(_) | Self::MozPref(_) | Self::GeneralEnclosed(..) => {},
         }
     }
 }

@@ -56,6 +56,17 @@ bitflags! {
         /// it is this traversal's answer when its children are styled
         /// (`crate::keep_old_style`; servo builds set it).
         const PRIMARY_REPLACED = 1 << 3;
+
+        /// VIPER-PATCH(container-query-dependencies): whether the last matching of
+        /// the element's eager pseudo-elements evaluated a container
+        /// condition, for a rule that matched or not. A pseudo-element with
+        /// no style has no `ComputedValueFlags` to say so.
+        const PSEUDOS_DEPEND_ON_CONTAINER_QUERY = 1 << 4;
+
+        /// VIPER-PATCH(container-query-dependencies): the same for a `style()`
+        /// query or a named container condition
+        /// (`ComputedValueFlags::DEPENDS_ON_CONTAINER_STYLE_QUERY`).
+        const PSEUDOS_DEPEND_ON_CONTAINER_STYLE_QUERY = 1 << 5;
     }
 }
 
@@ -537,7 +548,43 @@ impl ElementData {
         ResolvedElementStyles {
             primary: self.share_primary_style(),
             pseudos: self.styles.pseudos.clone(),
+            pseudo_flags: Some(self.pseudo_matching_flags()), // VIPER-PATCH(container-query-dependencies)
         }
+    }
+
+    /// VIPER-PATCH(container-query-dependencies): the container flags the last
+    /// matching of the element's eager pseudo-elements set, whether a rule
+    /// matched or not.
+    pub fn pseudo_matching_flags(&self) -> ComputedValueFlags {
+        let mut flags = ComputedValueFlags::empty();
+        flags.set(
+            ComputedValueFlags::DEPENDS_ON_CONTAINER_QUERY,
+            self.flags
+                .contains(ElementDataFlags::PSEUDOS_DEPEND_ON_CONTAINER_QUERY),
+        );
+        flags.set(
+            ComputedValueFlags::DEPENDS_ON_CONTAINER_STYLE_QUERY,
+            self.flags
+                .contains(ElementDataFlags::PSEUDOS_DEPEND_ON_CONTAINER_STYLE_QUERY),
+        );
+        flags
+    }
+
+    /// VIPER-PATCH(container-query-dependencies): whether the element's own size may
+    /// decide its eager pseudo-elements' styles: a size container answers
+    /// their container queries, with a matching rule or not, and their
+    /// container units. A sibling of the same rules may have another size.
+    pub fn pseudos_read_own_size(&self) -> bool {
+        let container_type = self.styles.primary().clone_container_type();
+        container_type.is_size_container_type()
+            && (self
+                .flags
+                .contains(ElementDataFlags::PSEUDOS_DEPEND_ON_CONTAINER_QUERY)
+                || self.styles.pseudos.as_array().iter().flatten().any(|style| {
+                    style
+                        .flags
+                        .intersects(ComputedValueFlags::USES_CONTAINER_UNITS)
+                }))
     }
 
     /// Returns this element's primary style as a resolved style to use for sharing.
@@ -572,6 +619,18 @@ impl ElementData {
             ElementDataFlags::PRIMARY_STYLE_REUSED_VIA_RULE_NODE,
             new_styles.primary.reused_via_rule_node,
         );
+        // VIPER-PATCH(container-query-dependencies): a cascade without a match keeps
+        // what the last match found.
+        if let Some(flags) = new_styles.pseudo_flags {
+            self.flags.set(
+                ElementDataFlags::PSEUDOS_DEPEND_ON_CONTAINER_QUERY,
+                flags.contains(ComputedValueFlags::DEPENDS_ON_CONTAINER_QUERY),
+            );
+            self.flags.set(
+                ElementDataFlags::PSEUDOS_DEPEND_ON_CONTAINER_STYLE_QUERY,
+                flags.contains(ComputedValueFlags::DEPENDS_ON_CONTAINER_STYLE_QUERY),
+            );
+        }
         mem::replace(&mut self.styles, new_styles.into())
     }
 

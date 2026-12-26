@@ -937,11 +937,19 @@ impl<E: TElement> StyleSharingCache<E> {
             return None;
         }
 
+        // VIPER-PATCH(container-query-dependencies): the size of the candidate is not
+        // the target's.
+        let data = candidate.element.borrow_data().unwrap();
+        if data.pseudos_read_own_size() {
+            trace!("Miss: Pseudo-elements read the container's size");
+            return None;
+        }
+
         debug!(
             "Sharing allowed between {:?} and {:?}",
             target.element, candidate.element
         );
-        Some(candidate.element.borrow_data().unwrap().share_styles())
+        Some(data.share_styles())
     }
 
     /// Attempts to find an element in the cache with the given primary rule
