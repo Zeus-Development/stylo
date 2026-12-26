@@ -234,6 +234,37 @@ impl ::selectors::parser::PseudoElement for PseudoElement {
         // VIPER-PATCH(registered-pseudo-elements): and the registered ones.
         matches!(self, Self::Unmatched(_) | Self::Registered(_)) || self.is_servo_standard()
     }
+
+    // VIPER-PATCH(slotted-pseudo-elements): CSS Shadow 1 section 3.2.4: "can
+    // be followed by a tree-abiding pseudo-element". Those are the ones CSS
+    // Pseudo-Elements 4 section 4 names, the element-backed ones (section 5)
+    // and the fully styleable ones, a subset (`::backdrop`, CSS Overflow 5's
+    // scroll parts and CSS Forms 1's); `::picker()`, of which CSS Forms 1
+    // says neither, follows as WPT css-shadow/slotted-parsing.html has it.
+    // Upstream's servo half has the default, none, which drops every such
+    // rule.
+    fn valid_after_slotted(&self) -> bool {
+        matches!(
+            self,
+            Self::Before
+                | Self::After
+                | Self::Marker
+                | Self::Placeholder
+                | Self::Backdrop
+                | Self::FileSelectorButton
+                | Self::DetailsContent
+                | Self::SliderFill
+                | Self::SliderThumb
+                | Self::SliderTrack
+                | Self::ScrollMarker
+                | Self::ScrollMarkerGroup
+                | Self::ScrollButton(_)
+                | Self::ViewTransition
+                | Self::Picker(_)
+                | Self::PickerIcon
+                | Self::Checkmark
+        )
+    }
 }
 
 /// The number of eager pseudo-elements. Keep this in sync with cascade_type.
@@ -1897,5 +1928,89 @@ mod registered_pseudo_elements_tests {
         map.clear();
         assert_eq!(map.iter().count(), 0);
         assert_eq!(entry(&map, "-x-a", None), None);
+    }
+}
+
+// VIPER-PATCH(slotted-pseudo-elements)
+#[cfg(test)]
+mod slotted_pseudo_elements_tests {
+    use super::{PseudoElement, SelectorParser};
+    use selectors::parser::PseudoElement as _;
+
+    /// The serialization of `selectors` in an author sheet, or `None` when
+    /// they are invalid.
+    fn parse(selectors: &str) -> Option<String> {
+        use cssparser::ToCss;
+        let url = crate::stylesheets::UrlExtraData::from(::url::Url::parse("about:blank").unwrap());
+        let list = SelectorParser::parse_author_origin_no_namespace(selectors, &url);
+        list.ok().map(|list| list.to_css_string())
+    }
+
+    #[test]
+    fn a_tree_abiding_pseudo_element_follows_slotted() {
+        for name in [
+            "before",
+            "after",
+            "marker",
+            "placeholder",
+            "backdrop",
+            "file-selector-button",
+            "details-content",
+            "slider-fill",
+            "slider-thumb",
+            "slider-track",
+        ] {
+            let selector = format!("::slotted(p)::{name}");
+            assert_eq!(parse(&selector).as_deref(), Some(&*selector));
+        }
+    }
+
+    #[test]
+    fn no_other_pseudo_element_follows_slotted() {
+        for after in [
+            "::first-line",
+            "::first-letter",
+            "::selection",
+            "::color-swatch",
+            "::-moz-progress-bar",
+            "::slotted(p)",
+            "::before::slotted(p)",
+            "::before::after",
+            "::marker::before",
+            "::before p",
+            ":hover",
+        ] {
+            assert_eq!(parse(&format!("::slotted(p){after}")), None, "{after}");
+        }
+    }
+
+    /// The variants only an embedder's names build.
+    #[test]
+    fn the_standard_variants_follow_their_specifications() {
+        use PseudoElement::*;
+        let argument = || Box::<str>::from("a");
+        for allowed in [
+            ScrollMarker,
+            ScrollMarkerGroup,
+            ScrollButton(argument()),
+            ViewTransition,
+            Picker(argument()),
+            PickerIcon,
+            Checkmark,
+        ] {
+            assert!(allowed.valid_after_slotted(), "{allowed:?}");
+        }
+        for refused in [
+            TargetText,
+            SpellingError,
+            GrammarError,
+            SearchText,
+            Highlight(argument()),
+            Column,
+            Registered(argument()),
+            Unmatched(argument()),
+        ] {
+            assert!(!refused.valid_after_slotted(), "{refused:?}");
+        }
     }
 }
