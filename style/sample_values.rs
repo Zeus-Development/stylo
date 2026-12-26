@@ -24,7 +24,11 @@
 //!   recascade, no style attribute, so neither the rules below the animations
 //!   level nor the parent's style changed in a way the element reads;
 //! - the element has a last primary style with a rule node, no visited style
-//!   and no eager pseudo-element styles (those cascade from the new primary);
+//!   and no eager pseudo-element style (those cascade from the new primary)
+//!   but a `::selection` one that the new primary style leaves as it is
+//!   ([`selection_stays`], VIPER-PATCH(selection-sample-values)): one
+//!   `::selection` rule in a sheet gives every element of a page such a
+//!   style, and it runs no animation of its own;
 //! - the last style read no input that no hint follows (font metrics,
 //!   container sizes, tree-counting functions, `attr()`), as
 //!   `keep_old_style` requires;
@@ -44,7 +48,7 @@
 
 use crate::computed_value_flags::ComputedValueFlags;
 use crate::context::{ElementCascadeInputs, StyleContext, TreeCountingCaches};
-use crate::data::ElementData;
+use crate::data::{EagerPseudoStyles, ElementData}; // VIPER-PATCH(selection-sample-values)
 use crate::dom::{DummyElementContext, TElement};
 use crate::properties::{
     ComputedValues, LonghandId, LonghandIdSet, PropertyDeclaration, PropertyDeclarationBlock,
@@ -52,6 +56,7 @@ use crate::properties::{
 };
 use crate::rule_cache::RuleCacheConditions;
 use crate::rule_tree::{CascadeOrigin, StrongRuleNode};
+use crate::selector_parser::PseudoElement; // VIPER-PATCH(selection-sample-values)
 use crate::shared_lock::StylesheetGuards;
 use crate::stylesheets::container_rule::ContainerSizeQuery;
 use crate::style_resolver::{PrimaryStyle, ResolvedElementStyles, ResolvedStyle};
@@ -92,9 +97,11 @@ pub(crate) fn without_cascade<E: TElement>(
         return None;
     }
     let old = data.styles.primary.as_ref()?;
-    if !data.styles.pseudos.is_empty() || old.visited_style().is_some() || !reads_hinted_inputs(old) {
+    if old.visited_style().is_some() || !reads_hinted_inputs(old) {
         return None;
     }
+    // VIPER-PATCH(selection-sample-values): `::selection`'s style may stay.
+    let selection = selection_alone(&data.styles.pseudos)?;
     let old_rules = old.rules.as_ref()?;
     let new_rules = inputs.primary.rules.as_ref()?;
     if inputs.primary.visited_rules.is_some() {
@@ -111,15 +118,41 @@ pub(crate) fn without_cascade<E: TElement>(
         return None;
     }
     let style = sampled_style(context, old, new_rules, new_block)?;
+    // VIPER-PATCH(selection-sample-values)
+    if selection.is_some_and(|selection| !selection_stays(selection, old, &style)) {
+        return None;
+    }
     SAMPLED_COUNT.with(|n| n.set(n.get() + 1));
     Some(ResolvedElementStyles {
         primary: PrimaryStyle {
             style: ResolvedStyle(style),
             reused_via_rule_node: false,
         },
-        pseudos: Default::default(),
+        pseudos: data.styles.pseudos.clone(), // VIPER-PATCH(selection-sample-values)
         pseudo_flags: None, // VIPER-PATCH(container-query-dependencies)
     })
+}
+
+/// VIPER-PATCH(selection-sample-values): the only eager pseudo-element style
+/// of `pseudos`, `::selection`'s (`Some(None)` when there is none), or `None`
+/// when another pseudo-element has one.
+fn selection_alone(pseudos: &EagerPseudoStyles) -> Option<Option<&Arc<ComputedValues>>> {
+    let only = (pseudos.as_array().iter().enumerate())
+        .all(|(index, style)| style.is_none() || index == PseudoElement::Selection.eager_index());
+    only.then(|| pseudos.get(&PseudoElement::Selection))
+}
+
+/// VIPER-PATCH(selection-sample-values): whether the `::selection` style
+/// `selection` of an element whose primary style goes from `old` to `new`
+/// is the one a cascade from `new` gives. Its rules are the same, so only
+/// what it reads of `new` can differ: the inherited values, which are equal
+/// (`children_follow_without_recascade`), and a property it inherits
+/// explicitly or an input no hint follows, which it must not read.
+fn selection_stays(selection: &ComputedValues, old: &ComputedValues, new: &ComputedValues) -> bool {
+    selection.visited_style().is_none()
+        && reads_hinted_inputs(selection)
+        && !(selection.flags).contains(ComputedValueFlags::INHERITS_RESET_STYLE)
+        && crate::keep_old_style::children_follow_without_recascade(old, new)
 }
 
 /// Whether `old` read only inputs whose changes hint the element.
@@ -246,14 +279,27 @@ pub mod checked {
     use crate::style_resolver::ResolvedElementStyles;
 
     /// Checks `sampled`, built without a cascade, against `cascaded`: the
-    /// same rules and values, and no eager pseudo-element style.
+    /// same rules and values, and the same eager pseudo-element styles.
     pub(crate) fn check(sampled: &ResolvedElementStyles, cascaded: &ResolvedElementStyles) {
         let (style, expected) = (sampled.primary_style(), cascaded.primary_style());
-        if style.rules != expected.rules || !cascaded.pseudos.is_empty() {
+        if style.rules != expected.rules {
             crate::keep_old_style::checked::mismatch(format!(
-                "sampled style's rules or pseudo-elements differ from the cascade's: {style:?}"
+                "sampled style's rules differ from the cascade's: {style:?}"
             ));
             return;
+        }
+        // VIPER-PATCH(selection-sample-values): the kept `::selection` style.
+        let (kept, cascaded) = (sampled.pseudos.as_array(), cascaded.pseudos.as_array());
+        for (kept, cascaded) in kept.iter().zip(cascaded) {
+            match (kept, cascaded) {
+                (None, None) => {},
+                (Some(kept), Some(cascaded)) if kept.rules == cascaded.rules => {
+                    crate::keep_old_style::checked::compare_values("sampled", kept, cascaded);
+                },
+                _ => crate::keep_old_style::checked::mismatch(format!(
+                    "sampled element's pseudo-elements differ from the cascade's: {style:?}"
+                )),
+            }
         }
         crate::keep_old_style::checked::compare_values("sampled", style, expected);
     }

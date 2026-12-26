@@ -228,6 +228,29 @@ pub(crate) fn note_primary(data: &mut ElementData, new: &ResolvedElementStyles) 
     data.flags.set(ElementDataFlags::PRIMARY_REPLACED, !kept);
 }
 
+/// Whether a parent's style going from `old` to `new` sends its
+/// children no recascade (`accumulate_damage_for`): the same flags a
+/// child may inherit and the same zoom, and a reset-only change
+/// (`servo-reset-only-difference`'s `inherits_equal`, with the same
+/// inherited custom properties) that needs no unconditional recascade.
+/// A style that inherits a reset property explicitly is accepted under
+/// it too: such a change hints that child
+/// (`RECASCADE_SELF_IF_INHERIT_RESET_STYLE`), yet a judged corpus shows
+/// kept styles whose recorded parent differs that way, all equal to a
+/// fresh cascade, and a child at `inherit` follows its parent's reset
+/// property on every restyle (Viper's tests on main). Both are safe:
+/// the values are checked fresh on every keep, and the parent check
+/// only guards the parent bit.
+// VIPER-PATCH(selection-sample-values): out of the checked mode, for
+// `sample_values`.
+pub(crate) fn children_follow_without_recascade(old: &ComputedValues, new: &ComputedValues) -> bool {
+    old.flags.maybe_inherited() == new.flags.maybe_inherited()
+        && old.effective_zoom == new.effective_zoom
+        && old.inherits_equal(new)
+        && old.custom_properties().inherited == new.custom_properties().inherited
+        && !crate::matching::need_to_unconditionally_recascade_for_reset_change(old, new)
+}
+
 fn refuse<T>(outcome: Outcome) -> Option<T> {
     count(outcome);
     None
@@ -252,7 +275,8 @@ pub use checked::{counts, mismatches, reset};
 /// `STYLO_KEEP_OLD_STYLE_LOG` set is printed and counted.
 #[cfg(any(debug_assertions, feature = "keep-old-style-checked"))]
 pub mod checked {
-    use super::Outcome;
+    // VIPER-PATCH(selection-sample-values): the function left this module.
+    use super::{children_follow_without_recascade, Outcome};
     use crate::dom::TElement;
     use crate::matching::MatchMethods;
     use crate::properties::ComputedValues;
@@ -436,27 +460,6 @@ pub mod checked {
         }
         FLAGS_ONLY.fetch_add(1, Ordering::Relaxed);
         true
-    }
-
-    /// Whether a parent's style going from `old` to `new` sends its
-    /// children no recascade (`accumulate_damage_for`): the same flags a
-    /// child may inherit and the same zoom, and a reset-only change
-    /// (`servo-reset-only-difference`'s `inherits_equal`, with the same
-    /// inherited custom properties) that needs no unconditional recascade.
-    /// A style that inherits a reset property explicitly is accepted under
-    /// it too: such a change hints that child
-    /// (`RECASCADE_SELF_IF_INHERIT_RESET_STYLE`), yet a judged corpus shows
-    /// kept styles whose recorded parent differs that way, all equal to a
-    /// fresh cascade, and a child at `inherit` follows its parent's reset
-    /// property on every restyle (Viper's tests on main). Both are safe:
-    /// the values are checked fresh on every keep, and the parent check
-    /// only guards the parent bit.
-    fn children_follow_without_recascade(old: &ComputedValues, new: &ComputedValues) -> bool {
-        old.flags.maybe_inherited() == new.flags.maybe_inherited()
-            && old.effective_zoom == new.effective_zoom
-            && old.inherits_equal(new)
-            && old.custom_properties().inherited == new.custom_properties().inherited
-            && !crate::matching::need_to_unconditionally_recascade_for_reset_change(old, new)
     }
 
     /// Whether `old` and `new` differ only in flags that a rule cache hit
