@@ -238,6 +238,7 @@ apart from the packaging files.
 | `has-next-sibling-stand-in` | `stylo`: `invalidation/element/relative_selector.rs` | Correctness: the walk from an inserted element skips a `:has()` compound when a sibling of the element matches it too and so stands in for it, the previous sibling or, without one, the next. Under a compound with `~` or `+` to its right the next sibling cannot: what follows the element need not follow that sibling. Under `div:has(.a ~ .c)` an `.a` inserted before a lone `.a.c` restyled nothing. Only a previous sibling stands in for such a compound now | Viper's `viper-style` `cascade` `fork_patches::has_compound_state` and `cascade_properties an_element_inserted_before_its_stand_in_restyles_the_has_anchor` | Upstream's main has the same code (2026-12-25). Candidate; draft to the owner first | Viper STYLE-HAS-TYPE-COMPOUND-DEPS-1 | 13 / 0 |
 | `container-query-dependencies` | `stylo`: `style_resolver.rs`, `data.rs`, `sharing/mod.rs`, `sample_values.rs`, `properties_and_values/value.rs`, `queries/condition.rs`, `stylesheets/container_rule.rs`, `stylist.rs`, `context.rs`, `matching.rs` | Standard: CSS Conditional 5 sections 5 and 6.2. The container conditions that an element's eager pseudo-elements evaluated are kept when no rule matched (a `::before` that only a container query generates left no style to say so, and never appeared); a size container whose pseudo-elements read its size shares no style with a sibling; a `style()` query compares values whichever of them came through `attr()`; an embedder may name the custom properties the document's `style()` queries read, and a change of another one matches no reader again | Viper's `viper-style` `cascade` `style_queries` and `containers`; `viper-layout` `incremental` `containers::a_before_only_a_size_query_generates_has_its_box_at_once` | Not offered: upstream's AI usage policy forbids LLM-written code and prose; Viper's own, no upstream report | Viper CONTAINER-STYLE-QUERY-INVALIDATION-1 | 250 / 0 |
 | `shorthand-early-out` | `stylo`: `properties/declaration_block.rs` (with its tests) | Speed: serializing a declaration block (CSSOM section 6.7.2) asks, for each longhand's shorthands, whether the block declares all of the shorthand's longhands. Upstream first collects every one of them, each checked for its preference, and compares the set. Nearly every longhand maps to `all`, so every serialization of any block walks the hundreds of longhands of `all` once (upstream's own note at `LonghandId::shorthands` names this). The walk now stops at the first longhand the block does not declare. The answer, and so every serialization, is unchanged | `stylo` `properties::declaration_block::shorthand_early_out_tests`; Viper's `viper-style` `cascade` `fork_patches::shorthand_early_out` | Not offered: upstream's AI usage policy forbids LLM-written code and prose; Viper's own, no upstream report | Viper CSSOM-STYLE-WRITE-COST-1 | 22 / 52 |
+| `lazy-declaration-blocks` | `stylo`: `properties/declaration_block/deferred.rs` (new, with its tests), `properties/declaration_block.rs`, `stylesheets/rule_parser.rs`, `stylesheets/stylesheet.rs`, `stylesheets/mod.rs`, `stylesheets/parse_options.rs` (a test), `stylist.rs` | Speed and memory: a sheet's parse builds every style rule's declarations, though on Viper's measured pages 59 to 94% of style rules never match an element (Viper #5771, CSS step 0b); with this patch a sheet parse takes 0.43 to 0.72 of the eager one's instructions, and a document's first styling, its matching blocks' parse included, 0.62 to 0.99, and leaves 1.3 to 2.7 MiB less style heap on the five heaviest (Viper #6556, 14 pages). An embedder that shares the sheet's text (`SourceText::Shared`, an `Arc<str>`; a plain `&str` parses eagerly, as upstream) gets a style rule whose block holds only declarations skimmed to its end and kept as a range of that text, never copied; its first read parses that range with the sheet's context, the rule's nesting context and the nesting allowance the eager parse had left, so every read sees the block an eager parse builds. Not deferred: a block with a nested rule or an at-rule, any block of a parse with an error reporter or sanitization, inserted rules and `style` attributes. The sheet's use counters miss a deferred block's properties, and its declaration count before the read is the declarations its text names | `stylo` `properties::declaration_block::deferred::tests`; Viper's `viper-style` `cascade::document::lazy_blocks_tests` | Viper's own; no upstream report | Viper CSS-LAZY-RULE-BODIES-1 (#6556) | 488 / 284 |
 "Lines" counts added lines in the patched file, comments included, above
 and inside the test module. The `miri` proof is Viper's gate step `miri`, which runs
 `viper-style`'s API tests (selectors over Viper's DOM, through these thin
@@ -4536,6 +4537,75 @@ Problem, change, every spot, the Miri commands and the before/after results:
   every shorthand, `all`, custom properties and mixed importance, recorded
   before the patch).
 - **Commands.** `cargo test -p stylo --features servo --lib shorthand_early_out`.
+- **Upstream.** Not offered: upstream's AI usage policy forbids
+  LLM-written code and prose. Viper's own; no upstream report.
+
+## Patch `lazy-declaration-blocks`
+
+- **Problem.** A sheet's parse builds the declarations of every style
+  rule, but most style rules of a page's sheets never match an element: on
+  Viper's measured pages 59 to 94% of them (Viper #5771, CSS step 0b). The
+  parse and the memory those blocks take are spent for nothing; Viper's
+  #6556 measured this patch's sheet parse at 0.43 to 0.72 of the eager
+  parse's instructions on 14 pages.
+- **Change.** The two `from_str_with_options` take the text as a
+  `SourceText`: `Plain(&str)` parses as upstream, `Shared(&Arc<str>)` is the
+  embedder's opt-in. When the text is shared and the parse has no error
+  reporter and no sanitization,
+  `NestedRuleParser::parse_block` skims a style rule's block: its top-level
+  tokens up to the closing brace. A block with no `:` at top level becomes
+  an empty block; one with a curly-bracket block or an at-keyword at top
+  level (a nested rule, an at-rule, a custom property holding braces)
+  parses eagerly, as upstream; any other becomes a deferred block, holding
+  its byte range of the shared text (one share for all of a sheet's blocks,
+  held with the sheet's origin, URL data, parsing mode, quirks mode,
+  namespaces and options, so a block never reads its sheet again), the rule's
+  nesting context and the nested-block allowance the eager parse had left
+  (cssparser's limit of 75 less the block's depth, which `nest_for_rule`
+  tracks). `PropertyDeclarationBlock` keeps its declarations in a
+  `OnceLock`: the first read through `&self` parses the range with
+  `parse_property_declaration_list` and drops the block's share of the
+  text; a write parses first; `clear` drops the text unparsed; a copy of a
+  deferred block (a sheet's deep clone) stays deferred on the same text. Since a
+  block with no nested rule or at-rule holds declarations and invalid
+  items only, and the two parsers drop an invalid item alike, the parsed
+  block equals the eager one. `CascadeData`'s declaration count reads
+  `declaration_count_hint`, which does not parse.
+- **Spots.** `style/properties/declaration_block/deferred.rs` (new, with
+  its tests); `style/properties/declaration_block.rs` (the block's fields
+  move into `ParsedDeclarations`, read through `parsed()` and written through
+  `parsed_mut()`; `deferred`, `is_deferred`, `declaration_count_hint`);
+  `style/stylesheets/rule_parser.rs` (`TopLevelRuleParser::deferred`,
+  `defer_style_block`, the depth count in `nest_for_rule`);
+  `style/stylesheets/stylesheet.rs` (`SourceText`, the parse's deferral state);
+  `style/stylesheets/mod.rs` (an inserted rule parses eagerly);
+  `style/stylesheets/parse_options.rs` (its tests' calls); `style/stylist.rs`
+  (the declaration count).
+- **Size.** 488 lines, comments included, over the 100-line target: most are
+  the module's documentation, the skim, and the block's
+  reads and writes moved behind `parsed()` and `parsed_mut()`, one line
+  each, covered by the marker on the struct.
+- **Limits.** The sheet's use counters do not count a deferred block's
+  properties, so an embedder that reads them parses plain text. Before
+  its read, a deferred block's declaration count is the number of
+  declarations its text names, before shorthands expand.
+- **Fork tests.** `properties::declaration_block::deferred::tests`: each
+  block of a corpus (shorthands, `!important`, overrides, custom properties
+  and `var()`, URLs, invalid declarations, empty and comment-only blocks,
+  group rules, a nested rule) read from a deferring parse equals the eager
+  parse's by value and serialization, the expected blocks were deferred,
+  and each read drops its text; values nested across the block limit
+  parse alike under enclosing rules; counting and clearing a deferred
+  block parse nothing; a deferred block's copy stays deferred; threads
+  reading a deferred block at once agree; a deferring sheet and its copy hold one share of the text until their last
+  block parses; a parse with an error reporter, or of plain text, defers
+  nothing.
+- **Viper proof.** `viper-style`'s `cascade::document::lazy_blocks_tests`:
+  a first styling parses the rules that match and no other; a late parse
+  gives what an eager one gives, in both quirks modes; a sheet copied by a
+  CSSOM write and its original read right in either order; the text's share
+  ends with the last unread rule; nothing in the crate reads use counters.
+- **Commands.** `cargo test -p stylo --features servo --lib deferred`.
 - **Upstream.** Not offered: upstream's AI usage policy forbids
   LLM-written code and prose. Viper's own; no upstream report.
 
