@@ -238,6 +238,7 @@ apart from the packaging files.
 | `has-next-sibling-stand-in` | `stylo`: `invalidation/element/relative_selector.rs` | Correctness: the walk from an inserted element skips a `:has()` compound when a sibling of the element matches it too and so stands in for it, the previous sibling or, without one, the next. Under a compound with `~` or `+` to its right the next sibling cannot: what follows the element need not follow that sibling. Under `div:has(.a ~ .c)` an `.a` inserted before a lone `.a.c` restyled nothing. Only a previous sibling stands in for such a compound now | Viper's `viper-style` `cascade` `fork_patches::has_compound_state` and `cascade_properties an_element_inserted_before_its_stand_in_restyles_the_has_anchor` | Upstream's main has the same code (2026-12-25). Candidate; draft to the owner first | Viper STYLE-HAS-TYPE-COMPOUND-DEPS-1 | 13 / 0 |
 | `container-query-dependencies` | `stylo`: `style_resolver.rs`, `data.rs`, `sharing/mod.rs`, `sample_values.rs`, `properties_and_values/value.rs`, `queries/condition.rs`, `stylesheets/container_rule.rs`, `stylist.rs`, `context.rs`, `matching.rs` | Standard: CSS Conditional 5 sections 5 and 6.2. The container conditions that an element's eager pseudo-elements evaluated are kept when no rule matched (a `::before` that only a container query generates left no style to say so, and never appeared); a size container whose pseudo-elements read its size shares no style with a sibling; a `style()` query compares values whichever of them came through `attr()`; an embedder may name the custom properties the document's `style()` queries read, and a change of another one matches no reader again | Viper's `viper-style` `cascade` `style_queries` and `containers`; `viper-layout` `incremental` `containers::a_before_only_a_size_query_generates_has_its_box_at_once` | Not offered: upstream's AI usage policy forbids LLM-written code and prose; Viper's own, no upstream report | Viper CONTAINER-STYLE-QUERY-INVALIDATION-1 | 250 / 0 |
 | `shorthand-early-out` | `stylo`: `properties/declaration_block.rs` (with its tests) | Speed: serializing a declaration block (CSSOM section 6.7.2) asks, for each longhand's shorthands, whether the block declares all of the shorthand's longhands. Upstream first collects every one of them, each checked for its preference, and compares the set. Nearly every longhand maps to `all`, so every serialization of any block walks the hundreds of longhands of `all` once (upstream's own note at `LonghandId::shorthands` names this). The walk now stops at the first longhand the block does not declare. The answer, and so every serialization, is unchanged | `stylo` `properties::declaration_block::shorthand_early_out_tests`; Viper's `viper-style` `cascade` `fork_patches::shorthand_early_out` | Not offered: upstream's AI usage policy forbids LLM-written code and prose; Viper's own, no upstream report | Viper CSSOM-STYLE-WRITE-COST-1 | 22 / 52 |
+| `keyframes-display` | `stylo`: `servo/animation.rs` (with its tests), `matching.rs`, `style_resolver.rs`; `stylo_static_prefs`: `preferences.toml` | Standard: CSS Display 4 ("Animating and Interpolating display") animates `display` discretely, `none` held only at the end it belongs to, and CSS Animations 2 ("Owning element") ends an element's animations only when its `display` is `none` without them. Upstream's servo build dropped `display` from every `@keyframes`, so a keyframed `display: none` never hid anything. `display` now stays in keyframes, and the preference that also decides its interpolation is on; the set records whether the element is `display: none` without animations, for the embedder to end them; an element that is, and was not displayed before the restyle, starts none, and one displayed again starts each anew; a `::before` or `::after` that is `display: none` and animates, or names animations, keeps its style, whose loss would cancel them; and an infinite animation keeps its iterations over an update from style, which each hiding makes | `stylo` `servo::animation::keyframes_display_tests`; Viper's `viper-style` `animation::updates::tests::keyframes_display` | Not offered: upstream's AI usage policy forbids LLM-written code and prose; Viper's own, no upstream report | Viper KEYFRAMES-DISPLAY-1 | 72 / 67 |
 "Lines" counts added lines in the patched file, comments included, above
 and inside the test module. The `miri` proof is Viper's gate step `miri`, which runs
 `viper-style`'s API tests (selectors over Viper's DOM, through these thin
@@ -4538,6 +4539,66 @@ Problem, change, every spot, the Miri commands and the before/after results:
 - **Commands.** `cargo test -p stylo --features servo --lib shorthand_early_out`.
 - **Upstream.** Not offered: upstream's AI usage policy forbids
   LLM-written code and prose. Viper's own; no upstream report.
+
+## Patch `keyframes-display`
+
+- **Problem.** CSS Display 4, "Animating and Interpolating display", makes
+  `display` animate discretely, and between `none` and another value every
+  progress inside `(0, 1)` gives the other value. CSS Animations 2, "Owning
+  element", ends an element's animations at `display: none` only when it
+  computes to `none` without the Animations and Transitions origins too, and
+  starts them when an element that computed so is displayed. A servo build
+  dropped `display` from `@keyframes` twice, in the property set of
+  `KeyframesAnimation` (behind the preference
+  `layout.css.display-animations.enabled`, off by default) and, always, in
+  `IntermediateComputedKeyframe::update_from_step`, whose comment calls it
+  "only animatable from SMIL". So a keyframed `display: none` on an element
+  or a `::before` never hid it (Viper #7003).
+- **Change.**
+  - The preference is on, and `update_from_step` keeps `display`. The same
+    preference takes `Animate for Display` from a flip at the half to the
+    rule above. It gates nothing else in a servo build.
+  - `ElementAnimationSet::underlying_display_none` records, with the
+    underlying values, whether the element is `display: none` without
+    animations and transitions. The embedder ends the animations by it, and
+    tells by `Animation::animates` one whose own fill hides its element.
+  - `update_animations_for_new_style` takes whether animations may start: not
+    on an element that is `display: none` without them and was so before the
+    restyle. An element displayed until then may start the animation that
+    keeps it displayed. `cancel_css_animations` runs before the start on an
+    element displayed again, so that an animation that ended meanwhile does
+    not stand for its entry.
+  - `eager_pseudo_is_definitely_not_generated` keeps a `::before` or
+    `::after` that computes to `display: none` while its rules hold an
+    animations or transitions level, or its style names animations: the
+    traversal cancels the animations of a pseudo-element without a style, and
+    starts none there.
+  - `update_from_other` keeps an infinite animation's completed iterations,
+    as it does a finite one's: `started_at` stays that of the current
+    iteration, so the animation's time fell back at every update, and one
+    follows each change from or to `display: none`.
+- **Not changed.** `update_transitions_for_new_style` still ends an element's
+  transitions when its new style is `display: none`, so a transition of
+  `display` to `none` starts none.
+- **Spots.** `stylo_static_prefs/preferences.toml`;
+  `style/servo/animation.rs` (`animates`, `update_from_step`,
+  `update_from_other`,
+  `ElementAnimationSet`, `update_underlying_values`,
+  `cancel_css_animations`, `update_animations_for_new_style`);
+  `style/matching.rs`
+  (`process_animations_for_style`); `style/style_resolver.rs`
+  (`eager_pseudo_is_definitely_not_generated`).
+- **Fork tests.** `keyframes_display_tests`: `none` is held only at its own
+  end, both ways, and filled; two shown values flip at the half; an update
+  keeps an infinite animation's iterations.
+- **Viper proof.** `viper-style`'s
+  `animation::updates::tests::keyframes_display`: elements and `::before`s
+  hidden, filled and shown again, an animation that keeps an element
+  displayed, the animations below a hidden element, and script's.
+- **Commands.** `cargo test -p stylo --features servo --lib keyframes_display`.
+- **Upstream.** Not offered: upstream's AI usage policy forbids LLM-written
+  code and prose. Upstream's main has the same two checks (2026-12-23). No
+  upstream report.
 
 ## Retired patches
 
