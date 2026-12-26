@@ -239,6 +239,7 @@ apart from the packaging files.
 | `container-query-dependencies` | `stylo`: `style_resolver.rs`, `data.rs`, `sharing/mod.rs`, `sample_values.rs`, `properties_and_values/value.rs`, `queries/condition.rs`, `stylesheets/container_rule.rs`, `stylist.rs`, `context.rs`, `matching.rs` | Standard: CSS Conditional 5 sections 5 and 6.2. The container conditions that an element's eager pseudo-elements evaluated are kept when no rule matched (a `::before` that only a container query generates left no style to say so, and never appeared); a size container whose pseudo-elements read its size shares no style with a sibling; a `style()` query compares values whichever of them came through `attr()`; an embedder may name the custom properties the document's `style()` queries read, and a change of another one matches no reader again | Viper's `viper-style` `cascade` `style_queries` and `containers`; `viper-layout` `incremental` `containers::a_before_only_a_size_query_generates_has_its_box_at_once` | Not offered: upstream's AI usage policy forbids LLM-written code and prose; Viper's own, no upstream report | Viper CONTAINER-STYLE-QUERY-INVALIDATION-1 | 250 / 0 |
 | `shorthand-early-out` | `stylo`: `properties/declaration_block.rs` (with its tests) | Speed: serializing a declaration block (CSSOM section 6.7.2) asks, for each longhand's shorthands, whether the block declares all of the shorthand's longhands. Upstream first collects every one of them, each checked for its preference, and compares the set. Nearly every longhand maps to `all`, so every serialization of any block walks the hundreds of longhands of `all` once (upstream's own note at `LonghandId::shorthands` names this). The walk now stops at the first longhand the block does not declare. The answer, and so every serialization, is unchanged | `stylo` `properties::declaration_block::shorthand_early_out_tests`; Viper's `viper-style` `cascade` `fork_patches::shorthand_early_out` | Not offered: upstream's AI usage policy forbids LLM-written code and prose; Viper's own, no upstream report | Viper CSSOM-STYLE-WRITE-COST-1 | 22 / 52 |
 | `keyframes-display` | `stylo`: `servo/animation.rs` (with its tests), `matching.rs`, `style_resolver.rs`; `stylo_static_prefs`: `preferences.toml` | Standard: CSS Display 4 ("Animating and Interpolating display") animates `display` discretely, `none` held only at the end it belongs to, and CSS Animations 2 ("Owning element") ends an element's animations only when its `display` is `none` without them. Upstream's servo build dropped `display` from every `@keyframes`, so a keyframed `display: none` never hid anything. `display` now stays in keyframes, and the preference that also decides its interpolation is on; the set records whether the element is `display: none` without animations, for the embedder to end them; an element that is, and was not displayed before the restyle, starts none, and one displayed again starts each anew; a `::before` or `::after` that is `display: none` and animates, or names animations, keeps its style, whose loss would cancel them; and an infinite animation keeps its iterations over an update from style, which each hiding makes | `stylo` `servo::animation::keyframes_display_tests`; Viper's `viper-style` `animation::updates::tests::keyframes_display` | Not offered: upstream's AI usage policy forbids LLM-written code and prose; Viper's own, no upstream report | Viper KEYFRAMES-DISPLAY-1 | 72 / 67 |
+| `slotted-pseudo-elements` | `stylo`: `servo/selector_parser.rs` (with its tests) | Standard: CSS Shadow 1 section 3.2.4 lets a tree-abiding pseudo-element follow `::slotted()`. The selector parser asks each pseudo-element `valid_after_slotted`, whose default is no; upstream answers it in one of its two builds and not in the servo one, so every rule such as `::slotted(.icon)::before` was dropped as invalid. The servo half answers it now: yes for the pseudo-elements CSS Pseudo-Elements 4 names tree-abiding, for the element-backed ones, for those their specifications call fully styleable, and for `::picker()`; no for the highlights, `::first-line`, `::first-letter`, `::column`, `::color-swatch` and names an embedder adds | `stylo` `servo::selector_parser::slotted_pseudo_elements_tests`; Viper's `viper-style` `cascade` `fork_patches::slotted_pseudos` | Not offered: upstream's AI usage policy forbids LLM-written code and prose; upstream's main has the same default (2026-12-27); no upstream report | Viper STYLE-SLOTTED-PSEUDO-1 | 32 / 83 |
 "Lines" counts added lines in the patched file, comments included, above
 and inside the test module. The `miri` proof is Viper's gate step `miri`, which runs
 `viper-style`'s API tests (selectors over Viper's DOM, through these thin
@@ -4598,6 +4599,44 @@ Problem, change, every spot, the Miri commands and the before/after results:
 - **Commands.** `cargo test -p stylo --features servo --lib keyframes_display`.
 - **Upstream.** Not offered: upstream's AI usage policy forbids LLM-written
   code and prose. Upstream's main has the same two checks (2026-12-23). No
+  upstream report.
+
+## Patch `slotted-pseudo-elements`
+
+- **Problem.** CSS Shadow 1 section 3.2.4: "The `::slotted()` pseudo-element
+  can be followed by a tree-abiding pseudo-element, like
+  `::slotted()::before`". `parse_one_simple_selector` asks the
+  pseudo-element's `valid_after_slotted`, which `style/gecko` overrides with
+  its `IS_TREE_ABIDING` flag and `style/servo` did not, so in a servo build
+  no pseudo-element followed `::slotted()` and the whole rule was invalid
+  (Viper #7028).
+- **Change.** The servo half answers it by name.
+  - Yes: `::before`, `::after`, `::marker` and `::placeholder` (CSS
+    Pseudo-Elements 4 section 4); `::file-selector-button` and
+    `::details-content` (section 5: "Element-backed pseudo-elements are
+    always tree-abiding"); and, as fully styleable pseudo-elements are a
+    subset of the tree-abiding ones, `::backdrop` (CSS Positioned Layout 4),
+    `::scroll-marker`, `::scroll-marker-group` and `::scroll-button()` (CSS
+    Overflow 5), `::picker-icon`, `::checkmark` and the three `::slider-`
+    parts (CSS Forms 1); `::view-transition` (CSS View Transitions 1), which
+    no slotted element has; and `::picker()`, of which CSS Forms 1 says
+    neither, as WPT's css-shadow/slotted-parsing.html has it.
+  - No: `::first-line`, `::first-letter` and the highlights, which are not
+    in the box tree; `::column` and `::color-swatch`, which no specification
+    calls tree-abiding; the servo build's own; and an embedder's names
+    (`Registered`, `Unmatched`), of which the parser knows nothing.
+- **Not changed.** What follows the pseudo-element: no pseudo-class does
+  after `::slotted()`, as upstream has it in both halves.
+- **Spots.** `style/servo/selector_parser.rs` (`valid_after_slotted`).
+- **Fork tests.** `slotted_pseudo_elements_tests`: the names that follow
+  `::slotted()` and serialize as written, those that do not, and the variants
+  only an embedder's names build.
+- **Viper proof.** `viper-style`'s `cascade` `fork_patches::slotted_pseudos`:
+  such rules style and generate the pseudo-elements of slotted elements, and
+  follow class, slot and sheet changes.
+- **Commands.** `cargo test -p stylo --features servo --lib slotted`.
+- **Upstream.** Not offered: upstream's AI usage policy forbids LLM-written
+  code and prose. Upstream's main has the same default (2026-12-27). No
   upstream report.
 
 ## Retired patches
