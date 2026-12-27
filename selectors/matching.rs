@@ -440,6 +440,49 @@ where
     CompoundSelectorMatchingResult::FullyMatched
 }
 
+// VIPER-PATCH(invalidation-sibling-marks): the marks of an invalidation's
+// walk. Under `.x .a + .b`, the ancestor filter rejects the rule for a `.b`
+// below no `.x` before its parent gets the flag of a sibling combinator. Once
+// an ancestor gets the class `x` and no `.a` stands before `.b`, the walk
+// below that ancestor restyled nothing, so nothing matched `.b` again: the
+// flag was still missing when an `.a` was inserted there, and `.b` kept its
+// style. Upstream has the same code. Loosening the filter instead also flags
+// the parents of elements with no `.x` above them, and restyles far more.
+/// Records what `element`'s match reads of its earlier siblings, when an
+/// invalidation of `selector` is about to match the compound at `from_offset`
+/// (as for [`matches_compound_selector_from`]) against it.
+///
+/// Where a sibling combinator follows that compound, an element that matches
+/// the compound right of it depends on its earlier siblings from now on,
+/// whether one matches yet or not. Does nothing in a context without selector
+/// flags.
+pub fn apply_sibling_flags_from<E>(
+    selector: &Selector<E::Impl>,
+    from_offset: usize,
+    context: &mut MatchingContext<E::Impl>,
+    element: &E,
+) where
+    E: Element,
+{
+    if !context.needs_selector_flags() {
+        return;
+    }
+    let mut offset = from_offset;
+    for component in selector.iter_raw_parse_order_from(from_offset) {
+        offset += 1;
+        let Component::Combinator(combinator) = *component else {
+            continue;
+        };
+        if !combinator.is_sibling() {
+            return;
+        }
+        let right = matches_compound_selector_from(selector, offset, context, element);
+        if !matches!(right, CompoundSelectorMatchingResult::NotMatched) {
+            element.apply_selector_flags(ElementSelectorFlags::HAS_SLOW_SELECTOR_LATER_SIBLINGS);
+        }
+    }
+}
+
 /// Matches a complex selector.
 #[inline(always)]
 pub fn matches_complex_selector<E>(

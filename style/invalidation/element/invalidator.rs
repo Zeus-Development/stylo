@@ -11,7 +11,7 @@ use crate::invalidation::element::invalidation_map::{
     Dependency, DependencyInvalidationKind, NormalDependencyInvalidationKind,
     RelativeDependencyInvalidationKind, ScopeDependencyInvalidationKind,
 };
-use selectors::matching::matches_compound_selector_from;
+use selectors::matching::{apply_sibling_flags_from, matches_compound_selector_from};
 use selectors::matching::{CompoundSelectorMatchingResult, MatchingContext};
 use selectors::parser::{Combinator, Component, Selector, SelectorVisitor};
 use selectors::{OpaqueElement, SelectorImpl};
@@ -1236,6 +1236,14 @@ where
             context.current_host = invalidation.host;
 
             context.nest_for_scope_condition(invalidation.scope, |ctx| {
+                // VIPER-PATCH(invalidation-sibling-marks): see
+                // `apply_sibling_flags_from`.
+                apply_sibling_flags_from(
+                    &invalidation.dependency.selector,
+                    invalidation.offset,
+                    ctx,
+                    &self.element,
+                );
                 matches_compound_selector_from(
                     &invalidation.dependency.selector,
                     invalidation.offset,

@@ -241,6 +241,7 @@ apart from the packaging files.
 | `keyframes-display` | `stylo`: `servo/animation.rs` (with its tests), `matching.rs`, `style_resolver.rs`; `stylo_static_prefs`: `preferences.toml` | Standard: CSS Display 4 ("Animating and Interpolating display") animates `display` discretely, `none` held only at the end it belongs to, and CSS Animations 2 ("Owning element") ends an element's animations only when its `display` is `none` without them. Upstream's servo build dropped `display` from every `@keyframes`, so a keyframed `display: none` never hid anything. `display` now stays in keyframes, and the preference that also decides its interpolation is on; the set records whether the element is `display: none` without animations, for the embedder to end them; an element that is, and was not displayed before the restyle, starts none, and one displayed again starts each anew; a `::before` or `::after` that is `display: none` and animates, or names animations, keeps its style, whose loss would cancel them; and an infinite animation keeps its iterations over an update from style, which each hiding makes | `stylo` `servo::animation::keyframes_display_tests`; Viper's `viper-style` `animation::updates::tests::keyframes_display` | Not offered: upstream's AI usage policy forbids LLM-written code and prose; Viper's own, no upstream report | Viper KEYFRAMES-DISPLAY-1 | 72 / 67 |
 | `slotted-pseudo-elements` | `stylo`: `servo/selector_parser.rs` (with its tests) | Standard: CSS Shadow 1 section 3.2.4 lets a tree-abiding pseudo-element follow `::slotted()`. The selector parser asks each pseudo-element `valid_after_slotted`, whose default is no; upstream answers it in one of its two builds and not in the servo one, so every rule such as `::slotted(.icon)::before` was dropped as invalid. The servo half answers it now: yes for the pseudo-elements CSS Pseudo-Elements 4 names tree-abiding, for the element-backed ones, for those their specifications call fully styleable, and for `::picker()`; no for the highlights, `::first-line`, `::first-letter`, `::column`, `::color-swatch` and names an embedder adds | `stylo` `servo::selector_parser::slotted_pseudo_elements_tests`; Viper's `viper-style` `cascade` `fork_patches::slotted_pseudos` | Not offered: upstream's AI usage policy forbids LLM-written code and prose; upstream's main has the same default (2026-12-27); no upstream report | Viper STYLE-SLOTTED-PSEUDO-1 | 32 / 83 |
 | `lazy-declaration-blocks` | `stylo`: `properties/declaration_block/deferred.rs` (new, with its tests), `properties/declaration_block.rs`, `stylesheets/rule_parser.rs`, `stylesheets/stylesheet.rs`, `stylesheets/mod.rs`, `stylesheets/parse_options.rs` (a test), `stylist.rs` | Speed and memory: a sheet's parse builds every style rule's declarations, though on Viper's measured pages 59 to 94% of style rules never match an element (Viper #5771, CSS step 0b); with this patch a sheet parse takes 0.44 to 0.73 of the eager one's instructions, and a document's first styling, its matching blocks' parse included, 0.62 to 0.99, and leaves 1.3 to 2.7 MiB less style heap on the five heaviest (Viper #6556, 14 pages). An embedder that shares the sheet's text (`SourceText::Shared`, an `Arc<str>`; a plain `&str` parses eagerly, as upstream) gets a style rule whose block holds only declarations skimmed to its end and kept as a range of that text, never copied; its first read parses that range with the sheet's context, the rule's nesting context and the nesting allowance the eager parse had left, so every read sees the block an eager parse builds. Not deferred: a block with a nested rule or an at-rule, any block of a parse with an error reporter or sanitization, inserted rules and `style` attributes. The sheet's use counters miss a deferred block's properties, and its declaration count before the read is the declarations its text names. `may_declare` tells from a deferred block's text whether it may declare one of some longhands, so a reader that asks every rule of a sheet parses few | `stylo` `properties::declaration_block::deferred::tests`; Viper's `viper-style` `cascade::document::lazy_blocks_tests` | Viper's own; no upstream report | Viper CSS-LAZY-RULE-BODIES-1 (#6556) | 558 / 375 |
+| `invalidation-sibling-marks` | `selectors`: `matching.rs`; `stylo`: `invalidation/element/state_and_attributes.rs`, `invalidation/element/invalidator.rs`, `invalidation/element/element_wrapper.rs` | Correctness: matching flags an element's parent when it tries a sibling combinator, and an embedder restyles the later siblings of an inserted element only under a flagged parent. An invalidation matched without flags, so under `.a + .b` an element given the class `b`, which matched nothing yet, left its parent unflagged, and an `.a` inserted before it later restyled nothing. Under `.x .a + .b` an ancestor given the class `x` did the same, as the filter of ancestors had rejected the rule before the flag. The changed element is matched with flags now, and the walk below it flags the parent of each element that matches the compound right of a sibling combinator it comes to | Viper's `viper-style` `cascade` `fork_patches::sibling_marks` and `child_list_properties` | Viper's own; no upstream report | Viper STYLE-SIBLING-INSERT-AFTER-CHANGE-1 (#7410) | 62 / 0 |
 "Lines" counts added lines in the patched file, comments included, above
 and inside the test module. The `miri` proof is Viper's gate step `miri`, which runs
 `viper-style`'s API tests (selectors over Viper's DOM, through these thin
@@ -4718,6 +4719,52 @@ Problem, change, every spot, the Miri commands and the before/after results:
 - **Commands.** `cargo test -p stylo --features servo --lib deferred`.
 - **Upstream.** Not offered: upstream's AI usage policy forbids
   LLM-written code and prose. Viper's own; no upstream report.
+
+## Patch `invalidation-sibling-marks`
+
+- **Problem.** `matches_complex_selector_internal` flags the parent of an
+  element with `HAS_SLOW_SELECTOR_LATER_SIBLINGS` once it tries a sibling
+  combinator, "even if we don't match". An embedder restyles the later
+  siblings of an inserted element only under a flagged parent. Two paths
+  left the flag out (Viper #7410):
+  - `StateAndAttrInvalidationProcessor` matched with `NeedsSelectorFlags::No`.
+    Under `.a + .b`, an element given the class `b` with no `.a` before it
+    matches neither before nor after, so it is not restyled and nothing else
+    flags its parent. An `.a` inserted before it then restyled nothing.
+  - Under `.x .a + .b`, `selector_may_match` rejects the rule for a `.b`
+    below no `.x`, before the flag. Once an ancestor is given the class `x`,
+    the walk below it looks for an `.a` and goes on to its next sibling;
+    without an `.a` it touched no `.b`.
+- **Change.**
+  - `StateAndAttrInvalidationProcessor` matches with flags.
+    `ElementWrapper::apply_selector_flags`, which asserted that no
+    invalidation asks for them, does nothing: what an element matched before
+    its change is not what it depends on now.
+  - `TreeStyleInvalidator::process_invalidation` calls the new
+    `selectors::matching::apply_sibling_flags_from` before it matches a
+    compound. Where a sibling combinator follows that compound, it flags the
+    parent of an element that matches the compound to the right, and goes on
+    through a chain (`.a + .c + .b`).
+- **Not changed.** The filter of ancestors: stopped at a sibling combinator it
+  is right too, but it then flags the parents of elements with no such
+  ancestor, and restyled two to three times as many elements on two of
+  Viper's measured pages. The other invalidation processors keep
+  `NeedsSelectorFlags::No`, under which `apply_sibling_flags_from` returns at
+  once.
+- **Spots.** `selectors/matching.rs` (`apply_sibling_flags_from`),
+  `style/invalidation/element/state_and_attributes.rs`
+  (`StateAndAttrInvalidationProcessor::new`),
+  `style/invalidation/element/invalidator.rs` (`process_invalidation`),
+  `style/invalidation/element/element_wrapper.rs` (`apply_selector_flags`).
+- **Fork tests.** None: the case needs a DOM and two restyles.
+- **Viper proof.** `viper-style`'s `cascade` `fork_patches::sibling_marks`
+  (sibling rules after a class change of the element or of an ancestor,
+  chains, `:empty`), and `child_list_properties`, whose random list changes
+  include class changes.
+- **Commands.** `cargo test -p viper-style --test cascade sibling_marks`, in
+  Viper.
+- **Upstream.** Viper's own; no upstream report. Upstream's AI usage policy
+  forbids LLM-written code and prose.
 
 ## Retired patches
 
