@@ -77,7 +77,12 @@ impl<'a, 'b: 'a, E: TElement + 'b> StateAndAttrInvalidationProcessor<'a, 'b, E> 
             selector_caches,
             VisitedHandlingMode::AllLinksVisitedAndUnvisited,
             shared_context.quirks_mode(),
-            NeedsSelectorFlags::No,
+            // VIPER-PATCH(invalidation-sibling-marks): with flags. A changed
+            // element that still matches nothing is not restyled, so this is
+            // the last match that sees what it depends on: with `.a + .b`,
+            // an element given the class `b` needs its parent flagged for the
+            // `.a` inserted before it later. Upstream passes `No`.
+            NeedsSelectorFlags::Yes,
             MatchingForInvalidation::Yes,
         );
 

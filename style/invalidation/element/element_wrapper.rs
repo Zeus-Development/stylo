@@ -267,9 +267,10 @@ where
         }
     }
 
-    fn apply_selector_flags(&self, _flags: ElementSelectorFlags) {
-        debug_assert!(false, "Shouldn't need selector flags for invalidation");
-    }
+    // VIPER-PATCH(invalidation-sibling-marks): upstream asserts that no
+    // invalidation asks for flags. One does now, for the element as it is; what
+    // the element matched before its change sets none.
+    fn apply_selector_flags(&self, _flags: ElementSelectorFlags) {}
 
     fn match_pseudo_element(
         &self,
