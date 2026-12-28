@@ -242,6 +242,7 @@ apart from the packaging files.
 | `slotted-pseudo-elements` | `stylo`: `servo/selector_parser.rs` (with its tests) | Standard: CSS Shadow 1 section 3.2.4 lets a tree-abiding pseudo-element follow `::slotted()`. The selector parser asks each pseudo-element `valid_after_slotted`, whose default is no; upstream answers it in one of its two builds and not in the servo one, so every rule such as `::slotted(.icon)::before` was dropped as invalid. The servo half answers it now: yes for the pseudo-elements CSS Pseudo-Elements 4 names tree-abiding, for the element-backed ones, for those their specifications call fully styleable, and for `::picker()`; no for the highlights, `::first-line`, `::first-letter`, `::column`, `::color-swatch` and names an embedder adds | `stylo` `servo::selector_parser::slotted_pseudo_elements_tests`; Viper's `viper-style` `cascade` `fork_patches::slotted_pseudos` | Not offered: upstream's AI usage policy forbids LLM-written code and prose; upstream's main has the same default (2026-12-27); no upstream report | Viper STYLE-SLOTTED-PSEUDO-1 | 32 / 83 |
 | `lazy-declaration-blocks` | `stylo`: `properties/declaration_block/deferred.rs` (new, with its tests), `properties/declaration_block.rs`, `stylesheets/rule_parser.rs`, `stylesheets/stylesheet.rs`, `stylesheets/mod.rs`, `stylesheets/parse_options.rs` (a test), `stylist.rs` | Speed and memory: a sheet's parse builds every style rule's declarations, though on Viper's measured pages 59 to 94% of style rules never match an element (Viper #5771, CSS step 0b); with this patch a sheet parse takes 0.44 to 0.73 of the eager one's instructions, and a document's first styling, its matching blocks' parse included, 0.62 to 0.99, and leaves 1.3 to 2.7 MiB less style heap on the five heaviest (Viper #6556, 14 pages). An embedder that shares the sheet's text (`SourceText::Shared`, an `Arc<str>`; a plain `&str` parses eagerly, as upstream) gets a style rule whose block holds only declarations skimmed to its end and kept as a range of that text, never copied; its first read parses that range with the sheet's context, the rule's nesting context and the nesting allowance the eager parse had left, so every read sees the block an eager parse builds. Not deferred: a block with a nested rule or an at-rule, any block of a parse with an error reporter or sanitization, inserted rules and `style` attributes. The sheet's use counters miss a deferred block's properties, and its declaration count before the read is the declarations its text names. `may_declare` tells from a deferred block's text whether it may declare one of some longhands, so a reader that asks every rule of a sheet parses few | `stylo` `properties::declaration_block::deferred::tests`; Viper's `viper-style` `cascade::document::lazy_blocks_tests` | Viper's own; no upstream report | Viper CSS-LAZY-RULE-BODIES-1 (#6556) | 558 / 375 |
 | `invalidation-sibling-marks` | `selectors`: `matching.rs`; `stylo`: `invalidation/element/state_and_attributes.rs`, `invalidation/element/invalidator.rs`, `invalidation/element/element_wrapper.rs` | Correctness: matching flags an element's parent when it tries a sibling combinator, and an embedder restyles the later siblings of an inserted element only under a flagged parent. An invalidation matched without flags, so under `.a + .b` an element given the class `b`, which matched nothing yet, left its parent unflagged, and an `.a` inserted before it later restyled nothing. Under `.x .a + .b` an ancestor given the class `x` did the same, as the filter of ancestors had rejected the rule before the flag. The changed element is matched with flags now, and the walk below it flags the parent of each element that matches the compound right of a sibling combinator it comes to | Viper's `viper-style` `cascade` `fork_patches::sibling_marks` and `child_list_properties` | Viper's own; no upstream report | Viper STYLE-SIBLING-INSERT-AFTER-CHANGE-1 (#7410) | 62 / 0 |
+| `sheet-attribute-keys` | `stylo`: `invalidation/stylesheets.rs` (with its tests) | Performance: a sheet change's invalidation keyed a selector on an id, a class or a tag only, so one selector of attributes alone, such as `[data-x]`, made the whole document invalid (Viper #6888: on a measured page a late sheet of such selectors, none of which matched an element, matched all 1,182 elements again, in 16.7 ms; 3 elements and 1.3 ms with the patch). A compound with no other key is now keyed on its first attribute's name, filed as a local name is, on its own and in `sheet-ancestor-subject`'s pairs. For a set that keys on an attribute, the walk looks up each attribute an element carries now or that changed since its snapshot. A selector upstream keys keeps its key | `stylo` `invalidation::stylesheets::sheet_attribute_keys_tests`; Viper's `viper-style` `cascade` `fork_patches::attribute_keys` and `cascade_properties` (attribute selectors in the grammar) | Viper's own; no upstream report | Viper ATTR-SELECTOR-SHEET-MATCH-COST-1 | 67 / 81 |
 "Lines" counts added lines in the patched file, comments included, above
 and inside the test module. The `miri` proof is Viper's gate step `miri`, which runs
 `viper-style`'s API tests (selectors over Viper's DOM, through these thin
@@ -4765,6 +4766,57 @@ Problem, change, every spot, the Miri commands and the before/after results:
   Viper.
 - **Upstream.** Viper's own; no upstream report. Upstream's AI usage policy
   forbids LLM-written code and prose.
+
+## Patch `sheet-attribute-keys`
+
+- **Problem.** `StylesheetInvalidationSet::collect_invalidations` keys each
+  selector of a sheet that enters or leaves on an id, a class or a tag, and
+  ignores attributes. A selector of attributes alone has no key, so the set
+  names the whole document and every element is matched again. Component
+  libraries write whole sheets so. On a page measured for Viper #6888 all 35
+  selectors of a drawer library's sheet have no key, and no element carries an
+  attribute they need; the sheet matched 1,182 elements again, in 16.7 ms.
+- **Change.** `scan_component` takes an attribute selector's name as the key
+  of a compound in which nothing else is one, and files it as a local name
+  (`Invalidation::LocalName`, as written and in lower case): in the buckets,
+  and in the pairs of `sheet-ancestor-subject` as the ancestor's or the
+  subject's key. The set notes that it holds such a key (`attribute_keys`);
+  only then does the walk look up, beside the element's local name, every
+  attribute name it carries and every one its snapshot marks changed. One
+  map for both keeps the patch small: no new map, key type or generic code.
+  On that page the pass matches 3 elements, in 1.3 ms.
+- **Why it is exact.** An element a compound matches carries every attribute
+  the compound names, outside `:not()` and the other selector lists, which
+  are not scanned. An attribute removed in the same batch as the rule is
+  among the snapshot's changed ones, whose names an embedder that folds the
+  case of names must give in lower case too, as `each_attr_name` does.
+- **Never wider than before.** A tag replaces an attribute as the key, as a
+  class or an id does, so a selector upstream keys keeps that key; it only
+  gains a subject or an ancestor to pair with.
+- **One name for two things.** An element and an attribute of one name
+  (`title`, `label`) share a key, so in a set that keys on an attribute an
+  element may restyle for nothing, as `<title>` does for `[title]`. None is
+  missed. Upstream restyled the whole document for such a set, but for one
+  whose only attribute keys are a pair's subjects (`.a [title]`).
+- **Unchanged.** A compound of no attribute, id, class or tag (`*`, `:root`),
+  keys inside `:is()`, `:where()`, `:not()` and `:host()`, and full
+  invalidations.
+- **Spots.** `style/invalidation/stylesheets.rs` (`attribute_keys`,
+  `process_invalidations_in_subtree`, `scan_component`,
+  `collect_invalidations`).
+- **Fork tests.** `invalidation::stylesheets::sheet_attribute_keys_tests`:
+  the key of each kind of attribute selector, attributes in pairs, the keys
+  upstream finds kept, which sets look up attributes, and selectors with no
+  key.
+- **Viper proof.** `cascade fork_patches::attribute_keys`: an attribute as
+  the subject and as the ancestor, present and absent, removed in the same
+  batch as the rule, names in another case, and a sheet that enters and
+  leaves. Each restyle equals a restyle from scratch. `cascade_properties`
+  adds attribute selectors to its grammar.
+- **Commands.** `cargo test -p stylo --features servo --lib
+  sheet_attribute_keys`.
+- **Upstream.** Not offered: upstream's AI usage policy forbids
+  LLM-written code and prose. Viper's own; no upstream report.
 
 ## Retired patches
 

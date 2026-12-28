@@ -117,6 +117,9 @@ pub struct StylesheetInvalidationSet {
     /// upstream restyled the ancestor key's whole subtree.
     pairs: SimpleBucketsMap<Vec<Invalidation>>,
     style_fully_invalid: bool,
+    /// VIPER-PATCH(sheet-attribute-keys): whether some key filed as a local
+    /// name is an attribute's name, so that the walk looks up attributes too.
+    attribute_keys: bool,
     /// The difference between the old and new cascade data, incrementally collected until flush()
     /// returns it.
     pub cascade_data_difference: CascadeDataDifference,
@@ -414,7 +417,30 @@ impl StylesheetInvalidationSet {
         let element_wrapper = snapshots.map(|s| ElementWrapper::new(element, s));
         let snapshot = element_wrapper.as_ref().and_then(|e| e.snapshot());
 
-        match self.invalidation_kind_for(element, snapshot, quirks_mode) {
+        let mut kind = self.invalidation_kind_for(element, snapshot, quirks_mode);
+        // VIPER-PATCH(sheet-attribute-keys): each attribute the element
+        // carries, now or before a change its snapshot holds, is looked up
+        // where its local name is.
+        let mut subjects = if self.pairs.is_empty() {
+            Vec::new()
+        } else {
+            self.subjects_below(element, snapshot, quirks_mode)
+        };
+        let mut carries_attribute = false;
+        if self.attribute_keys {
+            let mut look_up = |name: &SelectorLocalName| {
+                kind.add(self.buckets.local_names.get(name));
+                carries_attribute |= active.local_names.get(name).is_some_and(|n| *n > 0);
+                let keys = self.pairs.local_names.get(name);
+                subjects.extend(keys.into_iter().flatten().cloned());
+            };
+            element.each_attr_name(&mut look_up);
+            if let Some(snapshot) = snapshot {
+                snapshot.each_attr_changed(&mut look_up);
+            }
+        }
+
+        match kind {
             InvalidationKind::None => {},
             InvalidationKind::Element => {
                 debug!(
@@ -437,14 +463,9 @@ impl StylesheetInvalidationSet {
         // key active above it restyles; its own ancestor keys activate their
         // subject keys for its descendants. A key it cannot count in restyles
         // its subtree, as upstream did.
-        if Self::carries_active(active, element, snapshot, quirks_mode) {
+        if carries_attribute || Self::carries_active(active, element, snapshot, quirks_mode) {
             data.hint.insert(RestyleHint::RESTYLE_SELF);
         }
-        let subjects = if self.pairs.is_empty() {
-            Vec::new()
-        } else {
-            self.subjects_below(element, snapshot, quirks_mode)
-        };
         for (counted, key) in subjects.iter().enumerate() {
             if !Self::count(active, key, quirks_mode, true) {
                 for key in &subjects[..counted] {
@@ -486,13 +507,20 @@ impl StylesheetInvalidationSet {
     fn scan_component(
         component: &Component<SelectorImpl>,
         invalidation: &mut Option<Invalidation>,
+        by_attribute: &mut bool, // VIPER-PATCH(sheet-attribute-keys)
     ) {
         match *component {
             Component::LocalName(LocalName {
                 ref name,
                 ref lower_name,
             }) => {
-                if invalidation.is_none() {
+                // VIPER-PATCH(sheet-attribute-keys): a local name goes before
+                // an attribute, so a selector upstream keys keeps its key.
+                if invalidation
+                    .as_ref()
+                    .is_none_or(|s| *by_attribute && !s.is_id_or_class())
+                {
+                    *by_attribute = false;
                     *invalidation = Some(Invalidation::LocalName {
                         name: name.clone(),
                         lower_name: lower_name.clone(),
@@ -509,9 +537,34 @@ impl StylesheetInvalidationSet {
                     *invalidation = Some(Invalidation::ID(id.clone()));
                 }
             },
-            _ => {
-                // Ignore everything else, at least for now.
+            // VIPER-PATCH(sheet-attribute-keys): with nothing else to key it
+            // on, an attribute's name is filed as a local name. Upstream
+            // ignored it, which made the whole document invalid. An element
+            // and an attribute of one name share the key: such an element may
+            // restyle for nothing, and none is missed.
+            ref other if invalidation.is_none() => {
+                let (name, lower_name) = match *other {
+                    Component::AttributeInNoNamespaceExists {
+                        ref local_name,
+                        ref local_name_lower,
+                    } => (local_name, local_name_lower),
+                    // Only built for a name in lower case.
+                    Component::AttributeInNoNamespace { ref local_name, .. } => {
+                        (local_name, local_name)
+                    },
+                    Component::AttributeOther(ref other) => {
+                        (&other.local_name, &other.local_name_lower)
+                    },
+                    // Ignore everything else, at least for now.
+                    _ => return,
+                };
+                *by_attribute = true;
+                *invalidation = Some(Invalidation::LocalName {
+                    name: name.clone(),
+                    lower_name: lower_name.clone(),
+                });
             },
+            _ => {},
         }
     }
 
@@ -545,15 +598,16 @@ impl StylesheetInvalidationSet {
         let mut scan_for_element_invalidation = true;
         let mut scan_for_subtree_invalidation = false;
         let mut paired = true; // VIPER-PATCH(sheet-ancestor-subject)
+        let (mut element_by, mut subtree_by) = (false, false); // VIPER-PATCH(sheet-attribute-keys)
 
         let mut iter = selector.iter();
 
         loop {
             for component in &mut iter {
                 if scan_for_element_invalidation {
-                    Self::scan_component(component, &mut element_invalidation);
+                    Self::scan_component(component, &mut element_invalidation, &mut element_by);
                 } else if scan_for_subtree_invalidation {
-                    Self::scan_component(component, &mut subtree_invalidation);
+                    Self::scan_component(component, &mut subtree_invalidation, &mut subtree_by);
                 }
             }
             match iter.next_sequence() {
@@ -573,6 +627,7 @@ impl StylesheetInvalidationSet {
             }
             scan_for_element_invalidation = false;
         }
+        self.attribute_keys |= element_by || subtree_by; // VIPER-PATCH(sheet-attribute-keys)
 
         // VIPER-PATCH(sheet-ancestor-subject): a subject key with an ancestor
         // key restyles the elements carrying it below one carrying the
@@ -931,4 +986,86 @@ where
         invalidated_descendants(element);
     }
     self_invalid || any_children_invalid
+}
+
+// VIPER-PATCH(sheet-attribute-keys): an attribute is a selector's key only
+// where upstream finds none.
+#[cfg(test)]
+mod sheet_attribute_keys_tests {
+    use super::*;
+    use crate::selector_parser::SelectorParser;
+    use crate::stylesheets::UrlExtraData;
+
+    fn collected(selector: &str) -> StylesheetInvalidationSet {
+        let url = UrlExtraData::from(::url::Url::parse("about:blank").unwrap());
+        let list = SelectorParser::parse_author_origin_no_namespace(selector, &url).unwrap();
+        let mut set = StylesheetInvalidationSet::new();
+        set.collect_invalidations(&list.slice()[0], QuirksMode::NoQuirks);
+        set
+    }
+
+    fn name_key(name: &str, lower_name: &str) -> Invalidation {
+        Invalidation::LocalName {
+            name: SelectorLocalName::from(name),
+            lower_name: SelectorLocalName::from(lower_name),
+        }
+    }
+
+    #[test]
+    fn an_attribute_is_the_key_of_a_compound_with_no_other() {
+        for selector in ["[data-x]", "[data-x=a]", "[data-x=a i]:hover", "*|*[*|data-x]"] {
+            let set = collected(selector);
+            assert!(!set.style_fully_invalid && set.attribute_keys, "{selector}");
+            let kind = set.buckets.local_names.get(&SelectorLocalName::from("data-x"));
+            assert_eq!(kind, Some(&InvalidationKind::Element), "{selector}");
+        }
+        let set = collected("[viewBox]");
+        for name in ["viewBox", "viewbox"] {
+            let kind = set.buckets.local_names.get(&SelectorLocalName::from(name));
+            assert_eq!(kind, Some(&InvalidationKind::Element), "{name}");
+        }
+        let set = collected("[data-x] > *");
+        let kind = set.buckets.local_names.get(&SelectorLocalName::from("data-x"));
+        assert_eq!(kind, Some(&InvalidationKind::Scope));
+    }
+
+    #[test]
+    fn attributes_pair_as_subject_and_as_ancestor() {
+        let set = collected("[viewBox] [data-x]");
+        assert!(!set.style_fully_invalid && set.buckets.is_empty());
+        for name in ["viewBox", "viewbox"] {
+            let subjects = set.pairs.local_names.get(&SelectorLocalName::from(name));
+            assert_eq!(subjects, Some(&vec![name_key("data-x", "data-x")]), "{name}");
+        }
+        let set = collected(".a [data-x]");
+        let subjects = set.pairs.classes.get(&Atom::from("a"), QuirksMode::NoQuirks);
+        assert_eq!(subjects, Some(&vec![name_key("data-x", "data-x")]));
+    }
+
+    #[test]
+    fn an_id_class_or_local_name_stays_the_key() {
+        for selector in ["p[data-x]", "[data-x].a", "#i[data-x]", "p [data-x] .a", "[data-x] p .a"] {
+            let set = collected(selector);
+            assert!(!set.style_fully_invalid, "{selector}");
+            let name = SelectorLocalName::from("data-x");
+            assert!(set.buckets.local_names.get(&name).is_none(), "{selector}");
+            assert!(set.pairs.local_names.get(&name).is_none(), "{selector}");
+        }
+    }
+
+    #[test]
+    fn attributes_are_looked_up_only_for_a_set_that_keys_on_one() {
+        for selector in ["p", ".a[data-x]", "p[data-x] .a", "#i p"] {
+            assert!(!collected(selector).attribute_keys, "{selector}");
+        }
+        assert!(collected(".a [data-x]").attribute_keys);
+        assert!(collected("[data-x] .a").attribute_keys);
+    }
+
+    #[test]
+    fn a_selector_with_no_key_still_names_every_element() {
+        for selector in ["*", ":root", ":not([data-x])", "[data-x] + *"] {
+            assert!(collected(selector).style_fully_invalid, "{selector}");
+        }
+    }
 }
