@@ -247,8 +247,10 @@ pub use checked::{counts, mismatches, reset};
 /// cascade's values (but for the flags a rule cache hit copies, which the
 /// traversal's order decides). The parents its element's last restyle
 /// stored it with (`record_element`) must be the ones the cascade reads, or
-/// ones whose change sends no child a recascade
-/// (`children_follow_without_recascade`). A mismatch panics, or with
+/// ones whose change sends no child a recascade: a parent, one whose children
+/// need none (`children_follow_without_recascade`); a layout parent, which no
+/// child inherits from, one equal in what a cascade reads of it
+/// (`layout_parent_reads_equal`). A mismatch panics, or with
 /// `STYLO_KEEP_OLD_STYLE_LOG` set is printed and counted.
 #[cfg(any(debug_assertions, feature = "keep-old-style-checked"))]
 pub mod checked {
@@ -404,11 +406,15 @@ pub mod checked {
             (Some(a), Some(b)) => children_follow_without_recascade(a, b),
             _ => false,
         };
+        let reads_equal = |a: &Option<Arc<ComputedValues>>, b: &Option<Arc<ComputedValues>>| match (a, b) {
+            (Some(a), Some(b)) => layout_parent_reads_equal(a, b),
+            _ => false,
+        };
         if same(&entry.parents.0, &parents.0) && same(&entry.parents.1, &parents.1) {
             PARENTS_SAME.fetch_add(1, Ordering::Relaxed);
             return;
         } else if (same(&entry.parents.0, &parents.0) || equal(&entry.parents.0, &parents.0))
-            && (same(&entry.parents.1, &parents.1) || equal(&entry.parents.1, &parents.1))
+            && (same(&entry.parents.1, &parents.1) || reads_equal(&entry.parents.1, &parents.1))
         {
             PARENTS_INHERIT_EQUAL.fetch_add(1, Ordering::Relaxed);
         } else {
@@ -457,6 +463,19 @@ pub mod checked {
             && old.inherits_equal(new)
             && old.custom_properties().inherited == new.custom_properties().inherited
             && !crate::matching::need_to_unconditionally_recascade_for_reset_change(old, new)
+    }
+
+    /// Whether a layout parent's style going from `old` to `new` leaves a
+    /// child's cascade as it was. A child reads two things of its layout
+    /// parent (`StyleAdjuster::blockify_if_necessary`,
+    /// `adjust_for_writing_mode`): whether it blockifies its children, and
+    /// its `writing-mode`. Where the parent is `display: contents`, the
+    /// child inherits from that parent, so any other change of the layout
+    /// parent sends it nothing.
+    fn layout_parent_reads_equal(old: &ComputedValues, new: &ComputedValues) -> bool {
+        old.clone_display().is_item_container() == new.clone_display().is_item_container()
+            && old.get_inherited_box().clone_writing_mode()
+                == new.get_inherited_box().clone_writing_mode()
     }
 
     /// Whether `old` and `new` differ only in flags that a rule cache hit

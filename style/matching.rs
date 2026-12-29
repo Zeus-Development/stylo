@@ -1332,6 +1332,13 @@ pub trait MatchMethods: TElement {
             child_restyle_hint |= RestyleHint::RESTYLE_IF_AFFECTED_BY_WM_OR_ANCESTOR_FONT;
         }
 
+        // VIPER-PATCH(layout-parent-writing-mode): below a `display: contents`
+        // element.
+        #[cfg(feature = "servo")]
+        if layout_parent_writing_mode_changed(&old_primary_style, new_primary_style) {
+            child_restyle_hint |= RestyleHint::recascade_subtree();
+        }
+
         let old_container_type = old_primary_style.clone_container_type();
         if old_container_type != new_container_type && !new_container_type.is_size_container_type()
         {
@@ -1447,6 +1454,22 @@ pub trait MatchMethods: TElement {
 }
 
 impl<E: TElement> MatchMethods for E {}
+
+/// VIPER-PATCH(layout-parent-writing-mode): whether an element's change from
+/// `old` to `new` may give a descendant a layout parent of another
+/// `writing-mode`: the element's own changed, or the element became or stopped
+/// being `display: contents`. An inline box is blockified where the two differ
+/// (`StyleAdjuster::adjust_for_writing_mode`). Its parent is `display: contents`
+/// there, and that parent's own style may stay equal, so the cascade would stop
+/// at it. (`DISPLAY_CONTENTS_IN_ITEM_CONTAINER` carries a flex or grid container
+/// past such a parent.)
+#[cfg(feature = "servo")]
+fn layout_parent_writing_mode_changed(old: &ComputedValues, new: &ComputedValues) -> bool {
+    old.is_display_contents() != new.is_display_contents()
+        || (!old.writing_mode_equals(new)
+            && old.get_inherited_box().clone_writing_mode()
+                != new.get_inherited_box().clone_writing_mode())
+}
 
 /// VIPER-PATCH(keep-equal-style): puts back each old style, the primary one
 /// and each eager pseudo-element's, whose new style has the same values
