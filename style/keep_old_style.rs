@@ -12,9 +12,10 @@
 //! the elements it reaches. So a hinted element whose matching gives its old
 //! rule node again needs only proof that nothing else it read changed:
 //!
-//! - its parent and layout parent kept their primary `Arc` in this traversal
-//!   (`ElementDataFlags::PRIMARY_REPLACED`, which every visit rewrites and a
-//!   parent's visit precedes its children's);
+//! - its parent, its layout parent and the elements between them kept their
+//!   primary `Arc` in this traversal (`ElementDataFlags::PRIMARY_REPLACED`,
+//!   which every visit rewrites and a parent's visit precedes its
+//!   children's);
 //! - its hint asks for no cascade without a rematch (a recascade-only bit,
 //!   or a rule replacement): such a hint means an input outside matching
 //!   changed, the root's font for `rem` included;
@@ -56,7 +57,8 @@ pub enum Outcome {
     Switch,
     /// The hint asked for a cascade without a rematch, or a replacement.
     Recascade,
-    /// The parent or the layout parent has a new primary style.
+    /// The parent, the layout parent or an element between them has a new
+    /// primary style.
     Parent,
     /// Matching gave other rules (or other visited rules).
     Rules,
@@ -148,23 +150,26 @@ impl OldStyles {
 }
 
 /// Whether the parent or the layout parent that the cascade of `element`
-/// reads (`style_resolver::with_default_parent_styles`) replaced its primary
-/// style in this traversal, or has none.
+/// reads (`style_resolver::with_default_parent_styles`), or an element
+/// between them, replaced its primary style in this traversal, or has none.
+/// Those between are `display: contents`. When one of them moves (a slot, in
+/// a component that passes its content on), it is styled as new, and another
+/// element is the layout parent, whose own style may have stayed.
 fn parents_replaced<E: TElement>(element: E) -> bool {
-    let Some(parent) = element.inheritance_parent() else {
-        return false;
-    };
-    let Some(data) = parent.borrow_data() else {
-        return true;
-    };
-    if replaced(&data) {
-        return true;
+    let mut parent = element.inheritance_parent();
+    while let Some(current) = parent {
+        let Some(data) = current.borrow_data() else {
+            return true;
+        };
+        if replaced(&data) {
+            return true;
+        }
+        if !data.styles.primary().is_display_contents() {
+            return false;
+        }
+        parent = current.traversal_parent();
     }
-    if !data.styles.primary().is_display_contents() {
-        return false;
-    }
-    let layout_parent = parent.layout_parent();
-    layout_parent.borrow_data().map_or(true, |data| replaced(&data))
+    false
 }
 
 fn replaced(data: &ElementData) -> bool {
