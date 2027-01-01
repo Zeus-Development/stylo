@@ -244,7 +244,6 @@ apart from the packaging files.
 | `invalidation-sibling-marks` | `selectors`: `matching.rs`; `stylo`: `invalidation/element/state_and_attributes.rs`, `invalidation/element/invalidator.rs`, `invalidation/element/element_wrapper.rs` | Correctness: matching flags an element's parent when it tries a sibling combinator, and an embedder restyles the later siblings of an inserted element only under a flagged parent. An invalidation matched without flags, so under `.a + .b` an element given the class `b`, which matched nothing yet, left its parent unflagged, and an `.a` inserted before it later restyled nothing. Under `.x .a + .b` an ancestor given the class `x` did the same, as the filter of ancestors had rejected the rule before the flag. The changed element is matched with flags now, and the walk below it flags the parent of each element that matches the compound right of a sibling combinator it comes to | Viper's `viper-style` `cascade` `fork_patches::sibling_marks` and `child_list_properties` | Viper's own; no upstream report | Viper STYLE-SIBLING-INSERT-AFTER-CHANGE-1 (#7410) | 62 / 0 |
 | `layout-parent-writing-mode` | `stylo`: `matching.rs` | Correctness: an inline box whose `writing-mode` differs from its layout parent's computes to `inline-block`. Below a `display: contents` element (a slot too) that parent is a box further out, and a change of its `writing-mode`, or an element between them turning to `display: contents`, reached the box only through the `display: contents` element's own style. Where that style stayed equal, the cascade stopped there and the box kept its old `display`. An element whose `writing-mode` changes, or that becomes or stops being `display: contents`, now recascades its subtree | Viper's `viper-style` `cascade` `keep_old_style::a_layout_parents_writing_mode_passes_a_contents_element` and `keep_old_style::an_element_turned_to_contents_passes_the_next_writing_mode` | Viper's own; no upstream report | Viper STYLE-KEPT-STYLE-PARENT-CHECK-1 (#7376) | 23 / 0 |
 | `sheet-attribute-keys` | `stylo`: `invalidation/stylesheets.rs` (with its tests) | Performance: a sheet change's invalidation keyed a selector on an id, a class or a tag only, so one selector of attributes alone, such as `[data-x]`, made the whole document invalid (Viper #6888: on a measured page a late sheet of such selectors, none of which matched an element, matched all 1,182 elements again, in 9.5 ms; 1 to 4 elements and 3.3 ms with the patch). A compound with no other key is now keyed on its first attribute's name, filed as a local name is, on its own and in `sheet-ancestor-subject`'s pairs. For a set that keys on an attribute, the walk looks up each attribute an element carries now or that changed since its snapshot. A selector upstream keys keeps its key | `stylo` `invalidation::stylesheets::sheet_attribute_keys_tests`; Viper's `viper-style` `cascade` `fork_patches::attribute_keys` and `cascade_properties` (attribute selectors in the grammar) | Viper's own; no upstream report | Viper ATTR-SELECTOR-SHEET-MATCH-COST-1 | 67 / 81 |
-| `empty-value-equal` | `stylo`: `custom_properties.rs` (with its tests) | Performance: two custom property values are compared by their text, and a property with no value (`--x: ;`) has an empty one. An empty `String`'s pointer is dangling, and on x86-64 processors with AVX-512 glibc's `memcmp` of no bytes then takes about 93 ns, against 2 ns with mapped pointers (Viper #7690: about 460,000 such compares in one load of a measured page, 1.9% of its page thread by the count). The lengths are compared first and the bytes only when there are any | `stylo` `custom_properties::empty_value_equal_tests`; Viper's `viper-style` `cascade` `fork_patches::empty_values` | Viper's own; no upstream report | Viper MEMCMP-EMPTY-ASSIST-1 | 5 / 30 |
 "Lines" counts added lines in the patched file, comments included, above
 and inside the test module. The `miri` proof is Viper's gate step `miri`, which runs
 `viper-style`'s API tests (selectors over Viper's DOM, through these thin
@@ -4875,28 +4874,6 @@ Problem, change, every spot, the Miri commands and the before/after results:
   sheet_attribute_keys`.
 - **Upstream.** Not offered: upstream's AI usage policy forbids
   LLM-written code and prose. Viper's own; no upstream report.
-
-## Patch `empty-value-equal`
-
-- **Problem.** `VariableValue::eq` compares two texts through the C library's
-  `memcmp`, with no bytes too. An empty `String`'s pointer is dangling. On
-  x86-64 processors with AVX-512, glibc's `memcmp` loads from it under an
-  all-zero mask, and the processor suppresses the fault slowly: about 93 ns
-  with two such pointers, against 2 ns with mapped ones. A page whose sheets
-  hold many properties with no value (`--x: ;`) compares them for each element
-  it restyles: about 460,000 times in one load of a page measured for Viper
-  #7690.
-- **Change.** The lengths are compared first, and the bytes only when there are
-  any.
-- **Unchanged.** Which values are equal.
-- **Spots.** `style/custom_properties.rs` (`VariableValue::eq`).
-- **Fork tests.** `custom_properties::empty_value_equal_tests`: empty and other
-  texts, and an empty text that has room.
-- **Viper proof.** `cascade fork_patches::empty_values`: a property with no
-  value that gains one, loses it and stays, each as a restyle from scratch.
-- **Commands.** `cargo test -p stylo --features servo --lib empty_value_equal`.
-- **Upstream.** Not offered: upstream's AI usage policy forbids LLM-written
-  code and prose. Viper's own; no upstream report.
 
 ## Retired patches
 

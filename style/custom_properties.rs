@@ -319,11 +319,7 @@ pub(crate) fn compute_variable_value(
 // For all purposes, we want values to be considered equal if their css text is equal.
 impl PartialEq for VariableValue {
     fn eq(&self, other: &Self) -> bool {
-        // VIPER-PATCH(empty-value-equal): two empty texts are equal by their
-        // lengths alone. An empty `String`'s pointer is dangling, and on x86-64
-        // with AVX-512 glibc's `memcmp` of no bytes then waits for the
-        // processor to suppress a fault, about 93 ns against 2 ns.
-        self.css.len() == other.css.len() && (self.css.is_empty() || self.css == other.css)
+        self.css == other.css
     }
 }
 
@@ -2024,34 +2020,4 @@ pub fn substitute<'a>(
         css: v.css,
         attr_taint,
     })
-}
-
-// VIPER-PATCH(empty-value-equal)
-#[cfg(test)]
-mod empty_value_equal_tests {
-    use super::*;
-
-    fn value(css: &str) -> VariableValue {
-        let url = UrlExtraData::from(::url::Url::parse("about:blank").unwrap());
-        let token = TokenSerializationType::default();
-        VariableValue::new(css.to_owned(), &url, token, token)
-    }
-
-    #[test]
-    fn values_are_equal_when_their_texts_are() {
-        let texts = ["", " ", "a", "b", "ab"];
-        for (i, one) in texts.iter().enumerate() {
-            for (j, other) in texts.iter().enumerate() {
-                assert_eq!(value(one) == value(other), i == j, "{one:?} {other:?}");
-            }
-        }
-    }
-
-    #[test]
-    fn an_empty_text_with_room_equals_one_without() {
-        let mut roomy = value("");
-        roomy.css = String::with_capacity(16);
-        assert!(roomy == value("") && value("") == roomy);
-        assert!(roomy != value("a"));
-    }
 }
